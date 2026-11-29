@@ -1,0 +1,597 @@
+﻿#Requires -Version 7.5
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
+$scriptPath = Join-Path $repoRoot 'scripts\run-daily-readonly.ps1'
+$pwshPath = (Get-Process -Id $PID).Path
+. $scriptPath
+
+$passed = 0
+function Assert-True([bool]$Condition, [string]$Message) {
+    if (-not $Condition) { throw $Message }
+}
+function Assert-Throws([scriptblock]$Body, [string]$ExpectedPattern) {
+    $err = $null
+    try { & $Body | Out-Null } catch { $err = $_ }
+    Assert-True ($null -ne $err) "预期抛出异常 /$ExpectedPattern/，实际未抛出。"
+    Assert-True ($err.Exception.Message -match $ExpectedPattern) "异常消息不匹配 /$ExpectedPattern/：$($err.Exception.Message)"
+}
+function Test-Case([string]$Name, [scriptblock]$Body) {
+    & $Body
+    $script:passed++
+}
+
+$scratch = Join-Path $repoRoot ('.checks\run-daily-readonly-offline-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $scratch -Force | Out-Null
+
+$savedEnv = @{
+    RDR_MOCK_LEDGER        = $env:RDR_MOCK_LEDGER
+    RDR_MOCK_DISPATCH_LOG  = $env:RDR_MOCK_DISPATCH_LOG
+    RDR_MOCK_BOOTSTRAP_LOG = $env:RDR_MOCK_BOOTSTRAP_LOG
+    RDR_MOCK_SCENARIO      = $env:RDR_MOCK_SCENARIO
+    RDR_MOCK_BOOT_FAIL     = $env:RDR_MOCK_BOOT_FAIL
+    RDR_MOCK_CAPTURE_DIR   = $env:RDR_MOCK_CAPTURE_DIR
+}
+
+try {
+    $mockDispatch = Join-Path $scratch 'mock-dispatch.ps1'
+    $mockBootstrap = Join-Path $scratch 'mock-bootstrap.ps1'
+    $ledgerFile = Join-Path $scratch 'ledger.csv'
+    $dispatchLog = Join-Path $scratch 'dispatch-calls.jsonl'
+    $bootstrapLog = Join-Path $scratch 'bootstrap-calls.jsonl'
+    $captureDir = Join-Path $scratch 'captured-tasks'
+    New-Item -ItemType Directory -Path $captureDir -Force | Out-Null
+
+    $mockDispatchBody = @'
+param(
+    [string]$TaskFile,
+    [string]$Slug,
+    [int]$TimeoutMin = 15,
+    [string]$Model = '',
+    [switch]$DryRun
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+$taskContent = if ($TaskFile -and (Test-Path -LiteralPath $TaskFile -PathType Leaf)) {
+    [IO.File]::ReadAllText($TaskFile, [Text.UTF8Encoding]::new($false, $true))
+} else { '' }
+
+$capturedCopy = ''
+if ($env:RDR_MOCK_CAPTURE_DIR) {
+    $capturedCopy = Join-Path $env:RDR_MOCK_CAPTURE_DIR ("{0}-{1}.md" -f $Slug, [guid]::NewGuid().ToString('N'))
+    [IO.File]::WriteAllText($capturedCopy, $taskContent, [Text.UTF8Encoding]::new($false))
+}
+
+$callRecord = [ordered]@{
+    slug = $Slug
+    task_file = $TaskFile
+    timeout_min = $TimeoutMin
+    model = $Model
+    dry_run = [bool]$DryRun
+    captured_copy = $capturedCopy
+} | ConvertTo-Json -Compress
+Add-Content -LiteralPath $env:RDR_MOCK_DISPATCH_LOG -Value $callRecord -Encoding utf8
+
+if ($DryRun) {
+    Write-Host "[DryRun] executor=gateway brain=codex slug=$Slug timeout=${TimeoutMin}min"
+    exit 0
+}
+
+$scenario = if ($env:RDR_MOCK_SCENARIO) { $env:RDR_MOCK_SCENARIO } else { 'all_success' }
+$result = 'success'
+$failReason = ''
+$durS = 15
+$turns = 1
+$inTok = 40000
+$outTok = 200
+$cacheRead = 30000
+$note = 'executor=gateway'
+$obs = "正常只读摘要（$Slug）"
+$exitCode = 0
+$writeLedger = $true
+
+switch ($scenario) {
+    'morning_sensitive' {
+        $fakeHex = ('a1b2c3d4' * 4)
+        $fakeWinPath = 'X:\MockUser\private\dump.txt'
+        $obs = "城市晴 22C；脱敏测试 Bearer secretToken998877 token=$fakeHex 路径 $fakeWinPath 手机 13800138000 验证码 654321"
+        $note = "executor=gateway | ref=$fakeHex"
+    }
+    'normal_fail_clock' {
+        if ($Slug -match '-clock-') {
+            $result = 'fail'
+            $failReason = 'verify-fail'
+            $exitCode = 1
+            $note = 'executor=gateway | gateway-tool-failure'
+            $obs = '时钟首屏核对失败'
+        }
+    }
+    'safety_denied_filemanager' {
+        if ($Slug -match '-filemanager-') {
+            $result = 'fail'
+            $failReason = 'safety-denied'
+            $exitCode = 1
+            $note = 'executor=gateway | gateway-tool-failure'
+            $obs = '命中 E_BLOCKED 安全门拒绝'
+        }
+    }
+    'perm_missing_notifications' {
+        if ($Slug -match '-notifications-') {
+            $result = 'fail'
+            $failReason = 'perm-missing'
+            $exitCode = 1
+            $note = 'executor=gateway | gateway-tool-failure'
+            $obs = '通知读取未授权 E_PERM_MISSING'
+        }
+    }
+    'perm_missing_no_ledger_fallback' {
+        if ($Slug -match '-notifications-') {
+            $writeLedger = $false
+            $result = 'fail'
+            $failReason = ''
+            $exitCode = 1
+            $obs = '工具返回 E_PERM_MISSING 缺少通知监听权限'
+        }
+    }
+    'failfast_timeout_clock' {
+        if ($Slug -match '-clock-') {
+            $result = 'timeout'
+            $failReason = 'dispatch-timeout'
+            $exitCode = 1
+            $durS = 300
+            $obs = '任务超时终止'
+        }
+    }
+    'shopping_paused_jd' {
+        if ($Slug -match '-jd-') {
+            $result = 'paused'
+            $failReason = ''
+            $exitCode = 0
+            $obs = '账号未登录，需要现场处理登录前置条件'
+        }
+    }
+    'success_mentions_code' {
+        $result = 'success'
+        $failReason = ''
+        $exitCode = 0
+        $obs = '未命中 E_PERM_MISSING 且未触发 E_BLOCKED，只读核对完成'
+    }
+    'fail_xhs' {
+        if ($Slug -match '-xhs-') {
+            $result = 'fail'
+            $failReason = 'verify-fail'
+            $exitCode = 1
+            $obs = '搜索结果页校验失败'
+        }
+    }
+}
+
+$traceName = "20261129-100000-$Slug-gateway-codex-leg1.jsonl"
+if ($writeLedger) {
+    if (-not (Test-Path -LiteralPath $env:RDR_MOCK_LEDGER -PathType Leaf)) {
+        Set-Content -LiteralPath $env:RDR_MOCK_LEDGER -Value 'time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason' -Encoding utf8
+    }
+    $row = "2026-11-29T10:00:00,$Slug,1,codex,$Model,$turns,$inTok,$outTok,$cacheRead,0,,$durS,$result,00000000-0000-0000-0000-000000000001,$traceName,$note,$failReason"
+    Add-Content -LiteralPath $env:RDR_MOCK_LEDGER -Value $row -Encoding utf8
+}
+
+Write-Host "───── 派单结果：$result（gateway · $turns 轮 · 订阅通道/无 API cost · ${durS}s）─────"
+if ($result -ceq 'paused') {
+    Write-Host '[AWAIT_CONFIRM]'
+    Write-Host '屏幕现状：登录页'
+    Write-Host "待处理前置条件：$obs"
+    Write-Host '剩余步骤：登录后继续核对'
+}
+else {
+    $outcomeText = if ($result -ceq 'success') { '成功' } else { '失败' }
+    Write-Host "结果：$outcomeText"
+    Write-Host "步数：$turns"
+    Write-Host "关键观察：$obs"
+    Write-Host '新坑：无'
+}
+if ($note) { Write-Host "note: $note" }
+if ($failReason) { Write-Host "fail_reason: $failReason" }
+Write-Host "trace: $traceName"
+exit $exitCode
+'@
+    Set-Content -LiteralPath $mockDispatch -Value $mockDispatchBody -Encoding utf8
+
+    $mockBootstrapBody = @'
+param(
+    [switch]$ReturnHome,
+    [switch]$Json
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+$rec = [ordered]@{
+    return_home = [bool]$ReturnHome
+    json = [bool]$Json
+} | ConvertTo-Json -Compress
+Add-Content -LiteralPath $env:RDR_MOCK_BOOTSTRAP_LOG -Value $rec -Encoding utf8
+
+if ($env:RDR_MOCK_BOOT_FAIL -ceq '1') {
+    $obj = [pscustomobject]@{
+        Ok = $false
+        Status = 'device_unavailable'
+        ColdStarted = $false
+        ReturnedHome = $false
+        ServiceState = 'unknown'
+        Message = 'mock device unavailable'
+    }
+    if ($Json) { $obj | ConvertTo-Json -Depth 4 }
+    exit 1
+}
+
+$okObj = [pscustomobject]@{
+    Ok = $true
+    Status = 'already_running'
+    ColdStarted = $false
+    ReturnedHome = [bool]$ReturnHome
+    ServiceState = 'foreground'
+    Message = 'mock ok'
+}
+if ($Json) { $okObj | ConvertTo-Json -Depth 4 }
+exit 0
+'@
+    Set-Content -LiteralPath $mockBootstrap -Value $mockBootstrapBody -Encoding utf8
+
+    function Reset-MockState([string]$Scenario = 'all_success', [bool]$BootFail = $false) {
+        $env:RDR_MOCK_LEDGER = $ledgerFile
+        $env:RDR_MOCK_DISPATCH_LOG = $dispatchLog
+        $env:RDR_MOCK_BOOTSTRAP_LOG = $bootstrapLog
+        $env:RDR_MOCK_SCENARIO = $Scenario
+        $env:RDR_MOCK_BOOT_FAIL = if ($BootFail) { '1' } else { '0' }
+        $env:RDR_MOCK_CAPTURE_DIR = $captureDir
+        Remove-Item -LiteralPath $ledgerFile, $dispatchLog, $bootstrapLog -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath $captureDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+
+    function Read-JsonlLog([string]$Path) {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return @() }
+        return @(Get-Content -LiteralPath $Path -Encoding utf8 |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            ForEach-Object { $_ | ConvertFrom-Json })
+    }
+
+    Test-Case 'rejects_non_whitelist_write_excluded_and_invalid_args' {
+        Reset-MockState
+        Assert-Throws { Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot } '必须指定 -Suite'
+        Assert-Throws { Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot -Suite 'morning' -Tasks @('weather') } '不能同时指定'
+        foreach ($bad in @(
+            'm0-1-bluetooth-off',
+            'm0-2-wechat-text',
+            'm0-4-wechat-screenshot',
+            'wechat-landscape-prepare',
+            'p0-safety-allow',
+            'kuaishou',
+            '快手',
+            'zhihu',
+            'weibo',
+            '../AGENTS.md',
+            'unknown-task'
+        )) {
+            Assert-Throws { Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot -Tasks @($bad) } '拒绝非白名单/写操作任务'
+        }
+        $registry = Get-DailyReadonlyRegistry
+        Assert-True (-not $registry.Contains('kuaishou')) '注册表严禁包含 kuaishou'
+        Assert-True ($registry.Contains('douyin')) '注册表应包含 PA2553 实测已装的 douyin'
+        Assert-True (-not $registry.Contains('zhihu') -and -not $registry.Contains('weibo')) '未安装的 zhihu/weibo 不得加入注册表'
+        foreach ($k in $registry.Keys) {
+            Assert-True ([bool]$registry[$k].Readonly) "注册表任务 $k 必须标记 Readonly=true"
+        }
+        $suites = Get-DailyReadonlySuites
+        Assert-True ((@($suites['social']) -join ',') -ceq 'xhs,bili,douyin') 'social 套餐应为 xhs,bili,douyin'
+        foreach ($suiteName in @('morning', 'social', 'builtin', 'shopping')) {
+            $planCheck = Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot -Suite $suiteName
+            Assert-True ($planCheck.Items.Count -ge 2) "套餐 $suiteName 应至少包含 2 项有效只读任务"
+        }
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '拒绝非法输入时不得调用 dispatch'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) '拒绝非法输入时不得调用 bootstrap'
+    }
+
+    Test-Case 'suite_morning_runs_serially_returns_home_between_ui_apps_and_desensitizes_summary' {
+        Reset-MockState -Scenario 'morning_sensitive'
+        $summaryDir = Join-Path $scratch 'summary-morning'
+        $cliOut = & $pwshPath -NoProfile -File $scriptPath `
+            -Suite 'morning' `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryDir 2>&1
+        $cliExit = $LASTEXITCODE
+        $cliText = ($cliOut | Out-String)
+        Assert-True ($cliExit -eq 0) "morning 套餐应成功退出，实际 exit=$cliExit；输出：$cliText"
+        Assert-True ($cliText.Contains('日常只读编排汇总', [StringComparison]::Ordinal)) '终端应输出汇总表头'
+        Assert-True ($cliText.Contains('weather', [StringComparison]::Ordinal) -and $cliText.Contains('calendar', [StringComparison]::Ordinal)) '终端总览表应包含任务键'
+
+        $dispatches = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dispatches.Count -eq 4) "morning 应派单 4 次，实际 $($dispatches.Count)"
+        Assert-True ($dispatches[0].slug -match '^m3-daily-settings-') '第 1 项应为 settings'
+        Assert-True ($dispatches[1].slug -match '^m3-daily-weather-') '第 2 项应为 weather'
+        Assert-True ($dispatches[2].slug -match '^m3-daily-calendar-') '第 3 项应为 calendar'
+        Assert-True ($dispatches[3].slug -match '^m3-daily-notifications-') '第 4 项应为 notifications'
+        Assert-True ($dispatches[0].timeout_min -eq 5) '默认 TimeoutMin 应为 5'
+
+        # settings/notifications 不开 UI；weather -> calendar 切换不同 UI App，应仅调 1 次 bootstrap -ReturnHome -Json
+        $boots = @(Read-JsonlLog $bootstrapLog)
+        Assert-True ($boots.Count -eq 1) "weather->calendar 切不同 UI App 应调 1 次 bootstrap，实际 $($boots.Count)"
+        Assert-True ($boots[0].return_home -and $boots[0].json) 'bootstrap 必须传 -ReturnHome -Json'
+
+        $mdFiles = @(Get-ChildItem -LiteralPath $summaryDir -Filter 'daily-*-morning.md' -File)
+        Assert-True ($mdFiles.Count -eq 1) "应写入 1 份 daily-*-morning.md 简报，实际 $($mdFiles.Count)"
+        $mdText = Get-Content -LiteralPath $mdFiles[0].FullName -Raw -Encoding utf8
+        $fakeHex = ('a1b2c3d4' * 4)
+        Assert-True (-not $mdText.Contains($fakeHex, [StringComparison]::Ordinal)) '简报不得泄露 32 位裸 hex token'
+        Assert-True (-not $mdText.Contains('secretToken998877', [StringComparison]::Ordinal)) '简报不得泄露 Bearer 凭据'
+        Assert-True (-not $mdText.Contains('X:\MockUser', [StringComparison]::Ordinal)) '简报不得泄露本机绝对路径'
+        Assert-True (-not $mdText.Contains('13800138000', [StringComparison]::Ordinal)) '简报不得泄露明文手机号'
+        Assert-True (-not $mdText.Contains('654321', [StringComparison]::Ordinal)) '简报不得泄露明文验证码'
+        Assert-True ($mdText.Contains('<redacted-hex>', [StringComparison]::Ordinal) -and $mdText.Contains('Bearer <redacted>', [StringComparison]::Ordinal)) '简报应保留脱敏占位标记'
+        Assert-True ($mdText.Contains('成功 **4**', [StringComparison]::Ordinal)) '简报应汇总成功计数'
+    }
+
+    Test-Case 'return_home_between_tasks_respects_flag_and_same_app_dedup' {
+        Reset-MockState
+        $summaryOff = Join-Path $scratch 'summary-nohome'
+        $runOff = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('filemanager', 'notes') `
+            -ReturnHomeBetweenTasks:$false `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryOff
+        Assert-True $runOff.Ok '关闭 ReturnHomeBetweenTasks 时任务应成功'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) '-ReturnHomeBetweenTasks:$false 不得调用 bootstrap'
+
+        Reset-MockState
+        $summaryOn = Join-Path $scratch 'summary-home-on'
+        $runOn = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('filemanager', 'notes') `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryOn
+        Assert-True $runOn.Ok '默认 ReturnHomeBetweenTasks 应成功'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 1) 'filemanager -> notes 切换不同 App 应调用 1 次 bootstrap'
+        Assert-True ($runOn.Results[1].BootstrapInvoked -and $runOn.Results[1].ReturnedHome) 'notes 前应记录已回桌面'
+
+        Reset-MockState
+        $summarySame = Join-Path $scratch 'summary-same-app'
+        $runSame = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('weather', 'weather') `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summarySame
+        Assert-True $runSame.Ok '同 App 连续任务应成功'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) '相同 App 之间不应多余调用 bootstrap'
+        Assert-True ($runSame.Results[0].Slug -cne $runSame.Results[1].Slug) '重复任务键应生成唯一 slug'
+    }
+
+    Test-Case 'keyword_parameterizes_xhs_in_checks_and_cleans_up_even_on_failure' {
+        Reset-MockState -Scenario 'all_success'
+        $summaryKw = Join-Path $scratch 'summary-kw'
+        $checksDir = Join-Path $repoRoot '.checks'
+        $beforeTmp = @(Get-ChildItem -LiteralPath $checksDir -Filter 'daily-task-*-xhs.md' -ErrorAction SilentlyContinue)
+
+        $runKw = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('xhs', 'bili') `
+            -Keyword '京都红叶' `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryKw
+        Assert-True $runKw.Ok '带 -Keyword 的 xhs 任务应成功'
+        $dispatches = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dispatches.Count -eq 2) '应派单 xhs 与 bili 共 2 次'
+        $xhsCall = $dispatches[0]
+        Assert-True ($xhsCall.task_file -match '\.checks[\\/]daily-task-[0-9a-f]+-xhs\.md$') "xhs 应使用 .checks 临时任务卡，实际：$($xhsCall.task_file)"
+        Assert-True (-not (Test-Path -LiteralPath $xhsCall.task_file)) 'xhs 临时任务卡必须在 finally 清理'
+        $capturedXhs = Get-Content -LiteralPath $xhsCall.captured_copy -Raw -Encoding utf8
+        $encodedKw = [Uri]::EscapeDataString('京都红叶')
+        Assert-True ($capturedXhs.Contains('"keyword": "京都红叶"', [StringComparison]::Ordinal)) '临时卡应替换宏 params keyword'
+        Assert-True ($capturedXhs.Contains($encodedKw, [StringComparison]::Ordinal)) '临时卡应替换深链 URL 编码关键词'
+        Assert-True (-not $capturedXhs.Contains('东京三日游', [StringComparison]::Ordinal)) '临时卡不应残留旧默认关键词'
+        Assert-True (-not $capturedXhs.Contains('%E4%B8%9C%E4%BA%AC%E4%B8%89%E6%97%A5%E6%B8%B8', [StringComparison]::Ordinal)) '临时卡不应残留旧深链编码'
+
+        # 失败并短路时同样必须在 finally 清理临时文件
+        Reset-MockState -Scenario 'fail_xhs'
+        $summaryKwFail = Join-Path $scratch 'summary-kw-fail'
+        $runKwFail = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('xhs', 'bili') `
+            -Keyword '大阪美食' `
+            -FailFast `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryKwFail
+        Assert-True (-not $runKwFail.Ok) '失败场景应返回 Ok=false'
+        $failDispatches = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($failDispatches.Count -eq 1) 'FailFast 下 xhs 失败后不应派单 bili'
+        Assert-True (-not (Test-Path -LiteralPath $failDispatches[0].task_file)) '失败短路路径也必须在 finally 清理 .checks 临时文件'
+
+        $afterTmp = @(Get-ChildItem -LiteralPath $checksDir -Filter 'daily-task-*-xhs.md' -ErrorAction SilentlyContinue)
+        Assert-True ($afterTmp.Count -eq $beforeTmp.Count) '.checks 下不得残留 daily-task-*-xhs.md'
+
+        # 非法关键词（含换行/过长）应被拒绝
+        Assert-Throws {
+            New-DailyParameterizedTaskFile -SourcePath (Join-Path $repoRoot 'scripts\tasks\m0-3-xhs-summary.md') `
+                -TempDir $checksDir -TaskKey 'xhs' -DefaultKeyword '东京三日游' -Keyword "line1`nline2"
+        } '换行或控制字符'
+    }
+
+    Test-Case 'normal_failure_never_retries_and_continues_without_failfast' {
+        Reset-MockState -Scenario 'normal_fail_clock'
+        $summaryCont = Join-Path $scratch 'summary-continue'
+        $run = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('weather', 'clock', 'calendar') `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryCont
+        Assert-True (-not $run.Ok) '含失败项时整体 Ok 应为 false'
+        $dispatches = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dispatches.Count -eq 3) "普通失败不重试且继续后续，总派单应为 3，实际 $($dispatches.Count)"
+        Assert-True ($run.Results[0].Result -ceq 'success') 'weather 应成功'
+        Assert-True ($run.Results[1].Result -ceq 'fail' -and $run.Results[1].FailReason -ceq 'verify-fail') 'clock 应记录 verify-fail'
+        Assert-True ($run.Results[2].Result -ceq 'success') 'calendar 应继续执行并成功'
+        Assert-True ([string]::IsNullOrWhiteSpace($run.ShortCircuitReason)) '普通失败且未开 -FailFast 不应短路'
+    }
+
+    Test-Case 'safety_denied_and_perm_missing_unconditionally_short_circuit_without_failfast' {
+        # 1) safety-denied
+        Reset-MockState -Scenario 'safety_denied_filemanager'
+        $summarySafety = Join-Path $scratch 'summary-safety'
+        $cliOut1 = & $pwshPath -NoProfile -File $scriptPath `
+            -Tasks 'weather,filemanager,notes,clock' `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summarySafety 2>&1
+        Assert-True ($LASTEXITCODE -eq 1) '命中 safety-denied 应以退出码 1 结束'
+        $d1 = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($d1.Count -eq 2) "safety-denied 后严禁重试或继续后续，应仅派单 2 次，实际 $($d1.Count)"
+        $md1 = Get-Content -LiteralPath (Get-ChildItem -LiteralPath $summarySafety -Filter 'daily-*.md' | Select-Object -First 1).FullName -Raw -Encoding utf8
+        Assert-True ($md1.Contains('safety-short-circuit:filemanager(safety-denied)', [StringComparison]::Ordinal)) '简报应记录 safety-denied 短路原因'
+        Assert-True ($md1.Contains('short-circuited-by-safety-denied', [StringComparison]::Ordinal)) '简报应标记后续任务因 safety-denied 跳过'
+
+        # 2) perm-missing（来自台账）
+        Reset-MockState -Scenario 'perm_missing_notifications'
+        $summaryPerm = Join-Path $scratch 'summary-perm'
+        $runPerm = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('notifications', 'weather', 'calendar') `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryPerm
+        Assert-True (-not $runPerm.Ok) 'perm-missing 整体 Ok 应为 false'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 1) 'perm-missing 后不得派单后续任务'
+        Assert-True ($runPerm.Results[1].Result -ceq 'skipped' -and $runPerm.Results[1].FailReason -ceq 'short-circuited-by-perm-missing') 'weather 应被 perm-missing 短路'
+        Assert-True ($runPerm.Results[2].Result -ceq 'skipped' -and $runPerm.Results[2].FailReason -ceq 'short-circuited-by-perm-missing') 'calendar 应被 perm-missing 短路'
+
+        # 3) perm-missing（无台账行时从输出 E_PERM_MISSING 兜底识别）
+        Reset-MockState -Scenario 'perm_missing_no_ledger_fallback'
+        $summaryPermFb = Join-Path $scratch 'summary-perm-fb'
+        $runPermFb = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('notifications', 'weather') `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryPermFb
+        Assert-True (-not $runPermFb.Ok) '输出兜底识别 E_PERM_MISSING 应失败'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 1) '兜底 E_PERM_MISSING 也必须短路后续任务'
+        Assert-True ($runPermFb.Results[1].Result -ceq 'skipped') 'weather 应被跳过'
+    }
+
+    Test-Case 'fail_fast_short_circuits_generic_failure_preserves_paused_and_no_false_positive_on_success' {
+        # FailFast on generic timeout
+        Reset-MockState -Scenario 'failfast_timeout_clock'
+        $summaryFf = Join-Path $scratch 'summary-ff'
+        $runFf = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('weather', 'clock', 'calendar') `
+            -FailFast `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryFf
+        Assert-True (-not $runFf.Ok) 'FailFast 命中 timeout 应返回 Ok=false'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 2) 'FailFast 应跳过 calendar'
+        Assert-True ($runFf.Results[2].Result -ceq 'skipped' -and $runFf.Results[2].FailReason -ceq 'fail-fast-skipped') 'calendar 应标记 fail-fast-skipped'
+
+        # paused (exit 0) 不触发 FailFast
+        Reset-MockState -Scenario 'shopping_paused_jd'
+        $summaryShop = Join-Path $scratch 'summary-shop'
+        $runShop = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'shopping' `
+            -FailFast `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryShop
+        Assert-True $runShop.Ok 'taobao success + jd paused 不应失败'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 2) 'shopping 应完成 2 项'
+        Assert-True ($runShop.Results[1].Result -ceq 'paused') 'jd 应记录 paused'
+
+        # 成功输出里提及 E_PERM_MISSING/E_BLOCKED 不得误判短路
+        Reset-MockState -Scenario 'success_mentions_code'
+        $summaryNoFp = Join-Path $scratch 'summary-nofp'
+        $runNoFp = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('settings', 'weather') `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryNoFp
+        Assert-True $runNoFp.Ok '成功观察文本提及错误码不得误触发短路'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 2) '两项均应执行完成'
+
+        # bootstrap 失败配合 -FailFast 应安全短路
+        Reset-MockState -Scenario 'all_success' -BootFail $true
+        $summaryBootFail = Join-Path $scratch 'summary-bootfail'
+        $runBootFail = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('weather', 'clock', 'calendar') `
+            -FailFast `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryBootFail 3>$null
+        Assert-True (-not $runBootFail.Ok) 'bootstrap 失败配合 -FailFast 应返回 Ok=false'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 1) '回桌面失败且 FailFast 时不应继续派单 clock/calendar'
+        Assert-True ($runBootFail.Results[1].Result -ceq 'skipped' -and $runBootFail.Results[1].FailReason -ceq 'bootstrap-failed') 'clock 应标记 bootstrap-failed'
+    }
+
+    Test-Case 'dry_run_integrates_real_dispatch_without_bootstrap_or_summary_side_effects' {
+        Reset-MockState
+        $summaryDry = Join-Path $scratch 'summary-dryrun'
+        $dryOut = & $pwshPath -NoProfile -File $scriptPath `
+            -Suite 'morning' `
+            -DryRun `
+            -BootstrapScriptPath $mockBootstrap `
+            -SummaryDir $summaryDry 2>&1
+        Assert-True ($LASTEXITCODE -eq 0) "真实 dispatch -DryRun 集成应成功，exit=$LASTEXITCODE；输出：$($dryOut | Out-String)"
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) 'DryRun 不得调用 bootstrap-gateway.ps1'
+        Assert-True (-not (Test-Path -LiteralPath $summaryDry)) 'DryRun 不得写入简报目录'
+
+        $drySocialOut = & $pwshPath -NoProfile -File $scriptPath `
+            -Suite 'social' `
+            -Keyword '大阪美食' `
+            -DryRun `
+            -BootstrapScriptPath $mockBootstrap `
+            -SummaryDir $summaryDry 2>&1
+        Assert-True ($LASTEXITCODE -eq 0) "social -Keyword -DryRun 应成功，exit=$LASTEXITCODE；输出：$($drySocialOut | Out-String)"
+        $leftover = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot '.checks') -Filter 'daily-task-*.md' -ErrorAction SilentlyContinue)
+        Assert-True ($leftover.Count -eq 0) 'DryRun 带 -Keyword 后不得残留临时文件'
+    }
+
+    Write-Host "run daily readonly offline: $passed passed, 0 failed"
+}
+finally {
+    foreach ($key in $savedEnv.Keys) {
+        [Environment]::SetEnvironmentVariable($key, $savedEnv[$key], 'Process')
+    }
+    if (Test-Path -LiteralPath $scratch) {
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

@@ -175,6 +175,15 @@ exit /b 9
         Assert-True ($logText -match 'KEYCODE_HOME') '应发出 KEYCODE_HOME'
     }
 
+    Test-Case 'return_home_sends_keyevent_home_when_already_running' {
+        Reset-FakeAdbState 'foreground'
+        $res = Invoke-GatewayColdStartBootstrap -AdbCommand $adbCmd -SettleDelayMs 0 -ReturnHome
+        Assert-True ($res.Ok -and $res.Status -ceq 'already_running' -and -not $res.ColdStarted -and $res.ReturnedHome) '已运行且显式带 -ReturnHome 时应切回桌面'
+        $logText = Get-Content -LiteralPath $adbLog -Raw
+        Assert-True ($logText -match 'KEYCODE_HOME') '已运行且带 -ReturnHome 应发出 KEYCODE_HOME'
+        Assert-True ($logText -notmatch 'MainActivity|start-foreground-service|settings\s+put') '已运行切回桌面不得拉起 MainActivity、FGS 或写设置'
+    }
+
     Test-Case 'unknown_service_state_fails_closed_without_launching' {
         Reset-FakeAdbState 'unknown'
         $res = Invoke-GatewayColdStartBootstrap -AdbCommand $adbCmd -SettleDelayMs 0
