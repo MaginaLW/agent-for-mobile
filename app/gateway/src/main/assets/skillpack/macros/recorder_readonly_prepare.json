@@ -5,7 +5,7 @@
   "expect_package": "com.android.bbksoundrecorder",
   "description": "纯只读检查前台非系统拦截后拉起录音机，等待前台与页面稳定并采集完整快照交回大脑阅读；严禁开始/停止录音、播放外放、重命名、删除或分享录音文件。",
   "readonly": true,
-  "verified": "",
+  "verified": "2026-11-29",
   "params": {},
   "steps": [
     {

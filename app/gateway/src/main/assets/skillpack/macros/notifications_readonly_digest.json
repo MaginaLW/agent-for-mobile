@@ -5,7 +5,7 @@
   "expect_package": "com.android.settings",
   "description": "L3 通知只读摘要前置宏：不进入系统设置 UI，直接调用 notifications_list(limit=20) 读取当前状态栏活动通知只读快照（自动隔离网关自身审批通知与敏感黑名单应用）并回传 final_snapshot；严禁点击、清除或回复通知。",
   "readonly": true,
-  "verified": "",
+  "verified": "2026-11-29",
   "params": {},
   "steps": [
     {

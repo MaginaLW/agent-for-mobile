@@ -5,7 +5,7 @@
   "expect_package": "com.android.bbkmusic",
   "description": "纯只读检查前台非系统拦截后拉起音乐，等待前台与页面稳定并采集完整快照交回大脑阅读；严禁收藏、点赞、评论、下载付费曲目、开通会员或删除音频。",
   "readonly": true,
-  "verified": "",
+  "verified": "2026-11-29",
   "params": {},
   "steps": [
     {

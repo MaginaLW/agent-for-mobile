@@ -5,7 +5,7 @@
   "expect_package": "com.ss.android.ugc.aweme",
   "description": "纯只读检查前台非系统拦截后拉起抖音并等待目标包名进入前台（因短视频自动播放流持续刷新无障碍树，跳过不适用于视频流的 wait_for(idle) 静默等待），若出现「我知道了」非保护词提示按钮则安全具名点击关闭（未出现时自动跳过），随后采集完整快照交回大脑阅读；严禁双击、点赞、收藏、关注、评论、私信、分享、打赏或代登录。",
   "readonly": true,
-  "verified": "",
+  "verified": "2026-11-29",
   "params": {},
   "steps": [
     {

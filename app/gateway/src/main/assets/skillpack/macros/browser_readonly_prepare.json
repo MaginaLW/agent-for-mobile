@@ -5,7 +5,7 @@
   "expect_package": "com.vivo.browser",
   "description": "纯只读检查前台非系统拦截后拉起浏览器，等待前台与页面稳定并采集完整快照交回大脑阅读；严禁提交表单、代登录、下载安装文件或清除历史记录。",
   "readonly": true,
-  "verified": "",
+  "verified": "2026-11-29",
   "params": {},
   "steps": [
     {

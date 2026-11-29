@@ -194,7 +194,7 @@ class MacroCatalogAssetTest {
         assertNotNull("必须加载 notifications_readonly_digest", notificationsDigest)
         assertEquals("设置", notificationsDigest!!.app)
         assertEquals("com.android.settings", notificationsDigest.expectPackage)
-        assertEquals("", notificationsDigest.verified)
+        assertEquals("2026-11-29", notificationsDigest.verified)
         assertTrue(notificationsDigest.readonly)
         assertTrue(notificationsDigest.params.isEmpty())
         assertEquals(1, notificationsDigest.steps.size)
@@ -202,17 +202,17 @@ class MacroCatalogAssetTest {
         assertEquals(20, notificationsDigest.steps[0].argsTemplate.getInt("limit"))
         assertTrue(notificationsDigest.steps[0].captureAsFinalSnapshot)
 
-        val unverifiedBuiltinExpectations = listOf(
+        val stage6b3bBuiltinExpectations = listOf(
             "weather_readonly_prepare" to "com.vivo.weather",
             "recorder_readonly_prepare" to "com.android.bbksoundrecorder",
             "browser_readonly_prepare" to "com.vivo.browser",
             "music_readonly_prepare" to "com.android.bbkmusic",
         )
-        for ((macroId, expectedPkg) in unverifiedBuiltinExpectations) {
+        for ((macroId, expectedPkg) in stage6b3bBuiltinExpectations) {
             val spec = catalog.find(macroId)
             assertNotNull("必须加载 $macroId", spec)
             assertEquals(expectedPkg, spec!!.expectPackage)
-            assertEquals("", spec.verified)
+            assertEquals("2026-11-29", spec.verified)
             assertTrue("$macroId 必须为只读宏", spec.readonly)
             assertTrue("$macroId 应无参数", spec.params.isEmpty())
             assertEquals(5, spec.steps.size)
@@ -226,7 +226,7 @@ class MacroCatalogAssetTest {
         assertNotNull("必须加载 douyin_readonly_prepare", douyin)
         assertEquals("抖音", douyin!!.app)
         assertEquals("com.ss.android.ugc.aweme", douyin.expectPackage)
-        assertEquals("", douyin.verified)
+        assertEquals("2026-11-29", douyin.verified)
         assertTrue(douyin.readonly)
         assertTrue(douyin.params.isEmpty())
         assertEquals(6, douyin.steps.size)
@@ -348,7 +348,7 @@ class MacroCatalogAssetTest {
             assertEquals("verified", byId.getValue(verifiedBuiltinId).getString("status"))
             assertEquals("2026-11-27", byId.getValue(verifiedBuiltinId).getString("verified"))
         }
-        for (unverifiedNewId in listOf(
+        for (verifiedNov29Id in listOf(
             "notifications_readonly_digest",
             "weather_readonly_prepare",
             "recorder_readonly_prepare",
@@ -356,9 +356,9 @@ class MacroCatalogAssetTest {
             "music_readonly_prepare",
             "douyin_readonly_prepare",
         )) {
-            assertEquals("candidate_unverified", byId.getValue(unverifiedNewId).getString("status"))
-            assertEquals("", byId.getValue(unverifiedNewId).getString("verified"))
-            assertTrue(byId.getValue(unverifiedNewId).getBoolean("readonly"))
+            assertEquals("verified", byId.getValue(verifiedNov29Id).getString("status"))
+            assertEquals("2026-11-29", byId.getValue(verifiedNov29Id).getString("verified"))
+            assertTrue(byId.getValue(verifiedNov29Id).getBoolean("readonly"))
         }
     }
 
