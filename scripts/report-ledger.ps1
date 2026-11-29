@@ -48,7 +48,8 @@ function Get-LedgerMacroSubcategory {
         'wechat' { return 'macro:wechat' }
         'jd' { return 'macro:jd' }
         'bili' { return 'macro:bili' }
-        'settings|calculator|clock|calendar|filemanager|notes|gallery' { return 'macro:system' }
+        'settings|calculator|clock|calendar|filemanager|notes|gallery|weather|recorder|browser|music|notif' { return 'macro:system' }
+        'douyin|zhihu|weibo' { return 'macro:social' }
         default { return 'macro:other' }
     }
 }
@@ -167,7 +168,7 @@ function Get-LedgerReportData {
     $grouped = @{}
     foreach ($cat in $order) { $grouped[$cat] = [Collections.Generic.List[object]]::new() }
 
-    $macroOrder = @('macro:xhs', 'macro:taobao', 'macro:wechat', 'macro:jd', 'macro:bili', 'macro:system', 'macro:other')
+    $macroOrder = @('macro:xhs', 'macro:taobao', 'macro:wechat', 'macro:jd', 'macro:bili', 'macro:system', 'macro:social', 'macro:other')
     $macroGrouped = @{}
     foreach ($sub in $macroOrder) { $macroGrouped[$sub] = [Collections.Generic.List[object]]::new() }
 

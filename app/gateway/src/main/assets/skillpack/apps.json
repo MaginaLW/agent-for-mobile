@@ -14,7 +14,12 @@
     "日历": "com.bbk.calendar",
     "原子笔记": "com.android.notes",
     "文件管理": "com.android.filemanager",
-    "计算器": "com.android.bbkcalculator"
+    "计算器": "com.android.bbkcalculator",
+    "天气": "com.vivo.weather",
+    "录音机": "com.android.bbksoundrecorder",
+    "浏览器": "com.vivo.browser",
+    "音乐": "com.android.bbkmusic",
+    "抖音": "com.ss.android.ugc.aweme"
   },
   "share_components": {
     "com.tencent.mm": "com.tencent.mm.ui.tools.ShareImgUI"
@@ -167,6 +172,70 @@
       "readonly_rules": [
         "仅公开只读浏览视频列表与标题摘要；不点赞、不投币、不收藏、不关注、不发弹幕或评论",
         "严禁点击无标签图标按钮或进入大会员/付费充值页"
+      ]
+    },
+    "com.vivo.weather": {
+      "app": "天气",
+      "known_blockers": ["com.vivo.appfilter"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.vivo.weather 且无遮挡弹窗后再读取天气概览"
+      ],
+      "readonly_rules": [
+        "仅只读查看当前可见城市天气、温度、降水与预警摘要；严禁新增、删除、排序城市或修改定位/推送设置",
+        "遇定位权限弹窗或系统遮挡立即停止并如实报告"
+      ]
+    },
+    "com.android.bbksoundrecorder": {
+      "app": "录音机",
+      "known_blockers": ["com.vivo.appfilter"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.android.bbksoundrecorder 且无遮挡弹窗后再读取录音列表元数据"
+      ],
+      "readonly_rules": [
+        "仅只读查看录音列表标题与时长等结构元信息；严禁点击开始/停止录音、播放外放、重命名、删除、转写上传或分享录音文件",
+        "遇麦克风/存储权限弹窗或隐私遮挡立即停止并如实报告，不摘录敏感录音内容"
+      ]
+    },
+    "com.vivo.browser": {
+      "app": "浏览器",
+      "known_blockers": ["com.vivo.appfilter"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.vivo.browser 且无遮挡弹窗后再读取当前页面可见内容"
+      ],
+      "readonly_rules": [
+        "仅只读浏览公开网页标题与正文摘要；严禁提交表单、登录账号、下载安装文件、清除历史/书签或外发分享",
+        "遇登录墙、验证码、下载安装确认框或权限弹窗立即停止并交现场用户处理"
+      ]
+    },
+    "com.android.bbkmusic": {
+      "app": "音乐",
+      "known_blockers": ["com.vivo.appfilter"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.android.bbkmusic 且无遮挡弹窗后再读取曲目与歌单概览"
+      ],
+      "readonly_rules": [
+        "仅只读查看当前可见歌单、曲目列表与播放状态；严禁收藏、点赞、评论、下载付费曲目、开通会员、删除本地音频或外发分享",
+        "遇会员付费弹窗、登录墙或权限弹窗立即停止并如实报告"
+      ]
+    },
+    "com.ss.android.ugc.aweme": {
+      "app": "抖音",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "验证码登录", "一键登录", "请先登录", "登录后查看更多", "扫码登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "公开视频流与标题摘要浏览无需登录；若出现强制遮挡登录弹窗立即停止，绝不代登录或处理验证码"
+      ],
+      "post_launch_guards": [
+        "启动后核对前台包名为 com.ss.android.ugc.aweme 且无遮挡弹窗后再阅读可见视频标题与作者信息"
+      ],
+      "readonly_rules": [
+        "仅公开只读浏览视频列表、标题与作者信息；严禁双击、点赞、收藏、关注、评论、私信、分享或打赏",
+        "视频播放区禁止双击（双击=点赞），严禁点击无标签图标按钮或进入直播打赏/电商下单页"
       ]
     }
   }

@@ -138,7 +138,9 @@ function Assert-SkillPackSync {
         'com.xingin.xhs', 'com.jingdong.app.mall', 'com.taobao.taobao', 'com.android.settings',
         'com.vivo.gallery', 'tv.danmaku.bili',
         'com.android.BBKClock', 'com.bbk.calendar', 'com.android.notes',
-        'com.android.filemanager', 'com.android.bbkcalculator'
+        'com.android.filemanager', 'com.android.bbkcalculator',
+        'com.vivo.weather', 'com.android.bbksoundrecorder', 'com.vivo.browser', 'com.android.bbkmusic',
+        'com.ss.android.ugc.aweme'
     )) {
         Assert-True ($reqPkg -in $guideKeys) "apps.json app_guides 缺少 $reqPkg。"
     }
@@ -164,7 +166,7 @@ function Assert-MacroAssetsSync {
     $registeredPackages = @()
     foreach ($p in $AppsJson.aliases.PSObject.Properties) { $registeredPackages += [string]$p.Value }
     $allowedTools = @(
-        'foreground_app', 'system_get_state', 'skillpack_lookup', 'app_launch', 'open_uri',
+        'foreground_app', 'system_get_state', 'skillpack_lookup', 'notifications_list', 'app_launch', 'open_uri',
         'wait_for', 'ui_snapshot', 'ui_find', 'ui_action', 'type_text', 'press_key'
     )
     $seenIds = @{}
@@ -242,22 +244,28 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
 
     $macroIndex = Get-Content -LiteralPath (Join-Path $macroDir 'index.json') -Raw -Encoding utf8 | ConvertFrom-Json
     $macroFiles = @($macroIndex.files)
-    Assert-True ($macroFiles.Count -eq 14) "skillpack/macros/index.json 应登记 14 个宏，实际为 $($macroFiles.Count)"
+    Assert-True ($macroFiles.Count -eq 20) "skillpack/macros/index.json 应登记 20 个宏，实际为 $($macroFiles.Count)"
     $expectedVerifiedByFile = @{
-        'xhs_search_prepare.json'           = '2026-11-25'
-        'taobao_readonly_prepare.json'      = '2026-11-25'
-        'wechat_readonly_prepare.json'      = '2026-11-25'
-        'jd_readonly_prepare.json'          = ''
-        'bili_readonly_prepare.json'        = '2026-11-25'
-        'bili_readonly_feed_prepare.json'   = '2026-11-26'
-        'taobao_orders_prepare.json'        = '2026-11-26'
+        'xhs_search_prepare.json'            = '2026-11-25'
+        'taobao_readonly_prepare.json'       = '2026-11-25'
+        'wechat_readonly_prepare.json'       = '2026-11-25'
+        'jd_readonly_prepare.json'           = ''
+        'bili_readonly_prepare.json'         = '2026-11-25'
+        'bili_readonly_feed_prepare.json'    = '2026-11-26'
+        'taobao_orders_prepare.json'         = '2026-11-26'
         'settings_state_readonly_check.json' = '2026-11-27'
-        'gallery_readonly_prepare.json'     = '2026-11-27'
-        'clock_readonly_prepare.json'       = '2026-11-27'
-        'calendar_readonly_prepare.json'    = '2026-11-27'
-        'notes_readonly_prepare.json'       = '2026-11-27'
-        'filemanager_readonly_prepare.json' = '2026-11-27'
-        'calculator_readonly_prepare.json'  = '2026-11-27'
+        'gallery_readonly_prepare.json'      = '2026-11-27'
+        'clock_readonly_prepare.json'        = '2026-11-27'
+        'calendar_readonly_prepare.json'     = '2026-11-27'
+        'notes_readonly_prepare.json'        = '2026-11-27'
+        'filemanager_readonly_prepare.json'  = '2026-11-27'
+        'calculator_readonly_prepare.json'   = '2026-11-27'
+        'notifications_readonly_digest.json' = '2026-11-29'
+        'weather_readonly_prepare.json'      = '2026-11-29'
+        'recorder_readonly_prepare.json'     = '2026-11-29'
+        'browser_readonly_prepare.json'      = '2026-11-29'
+        'music_readonly_prepare.json'        = '2026-11-29'
+        'douyin_readonly_prepare.json'       = '2026-11-29'
     }
     foreach ($reqFile in @(
         'xhs_search_prepare.json',
@@ -273,7 +281,13 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'calendar_readonly_prepare.json',
         'notes_readonly_prepare.json',
         'filemanager_readonly_prepare.json',
-        'calculator_readonly_prepare.json'
+        'calculator_readonly_prepare.json',
+        'notifications_readonly_digest.json',
+        'weather_readonly_prepare.json',
+        'recorder_readonly_prepare.json',
+        'browser_readonly_prepare.json',
+        'music_readonly_prepare.json',
+        'douyin_readonly_prepare.json'
     )) {
         Assert-True ($reqFile -in $macroFiles) "skillpack/macros/index.json 缺少 $reqFile"
         $macroObj = Get-Content -LiteralPath (Join-Path $macroDir $reqFile) -Raw -Encoding utf8 | ConvertFrom-Json
@@ -285,7 +299,7 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
 
 Test-Case 'knowledge_readme_index_covers_all_app_docs' {
     $readme = Get-Content -LiteralPath $readmePath -Raw -Encoding utf8
-    foreach ($rel in @('apps/taobao.md', 'apps/jd.md', 'apps/xiaohongshu.md', 'apps/bilibili.md', 'apps/系统内置App.md', 'apps/deeplinks.md')) {
+    foreach ($rel in @('apps/taobao.md', 'apps/jd.md', 'apps/xiaohongshu.md', 'apps/bilibili.md', 'apps/douyin.md', 'apps/系统内置App.md', 'apps/deeplinks.md')) {
         Assert-True ($readme.Contains($rel, [StringComparison]::Ordinal)) "docs/knowledge/README.md 未索引 $rel"
         $full = Join-Path $repoRoot ("docs\knowledge\" + $rel.Replace('/', '\'))
         Assert-True (Test-Path -LiteralPath $full -PathType Leaf) "索引指向文件不存在：$rel"
@@ -316,21 +330,33 @@ Test-Case 'preamble_is_device_agnostic_and_tasks_dryrun_clean' {
         'scripts\tasks\calendar-readonly-prepare.md',
         'scripts\tasks\notes-readonly-prepare.md',
         'scripts\tasks\filemanager-readonly-prepare.md',
-        'scripts\tasks\calculator-readonly-prepare.md'
+        'scripts\tasks\calculator-readonly-prepare.md',
+        'scripts\tasks\weather-readonly-check.md',
+        'scripts\tasks\recorder-readonly-prepare.md',
+        'scripts\tasks\browser-readonly-prepare.md',
+        'scripts\tasks\music-readonly-prepare.md',
+        'scripts\tasks\notifications-readonly-digest.md',
+        'scripts\tasks\douyin-readonly-browse.md'
     )
     $expectedTaskMacros = @{
-        'scripts\tasks\m0-3-xhs-summary.md'           = 'xhs_search_prepare'
-        'scripts\tasks\m0-5-jd-order.md'              = 'jd_readonly_prepare'
-        'scripts\tasks\taobao-order-readonly.md'      = 'taobao_readonly_prepare'
-        'scripts\tasks\wechat-readonly-prepare.md'    = 'wechat_readonly_prepare'
-        'scripts\tasks\bili-readonly-browse.md'       = 'bili_readonly_prepare'
-        'scripts\tasks\settings-state-check.md'       = 'settings_state_readonly_check'
-        'scripts\tasks\gallery-readonly-check.md'     = 'gallery_readonly_prepare'
-        'scripts\tasks\clock-readonly-prepare.md'     = 'clock_readonly_prepare'
-        'scripts\tasks\calendar-readonly-prepare.md'  = 'calendar_readonly_prepare'
-        'scripts\tasks\notes-readonly-prepare.md'     = 'notes_readonly_prepare'
-        'scripts\tasks\filemanager-readonly-prepare.md' = 'filemanager_readonly_prepare'
-        'scripts\tasks\calculator-readonly-prepare.md'  = 'calculator_readonly_prepare'
+        'scripts\tasks\m0-3-xhs-summary.md'              = 'xhs_search_prepare'
+        'scripts\tasks\m0-5-jd-order.md'                 = 'jd_readonly_prepare'
+        'scripts\tasks\taobao-order-readonly.md'         = 'taobao_readonly_prepare'
+        'scripts\tasks\wechat-readonly-prepare.md'       = 'wechat_readonly_prepare'
+        'scripts\tasks\bili-readonly-browse.md'          = 'bili_readonly_prepare'
+        'scripts\tasks\settings-state-check.md'          = 'settings_state_readonly_check'
+        'scripts\tasks\gallery-readonly-check.md'        = 'gallery_readonly_prepare'
+        'scripts\tasks\clock-readonly-prepare.md'        = 'clock_readonly_prepare'
+        'scripts\tasks\calendar-readonly-prepare.md'     = 'calendar_readonly_prepare'
+        'scripts\tasks\notes-readonly-prepare.md'        = 'notes_readonly_prepare'
+        'scripts\tasks\filemanager-readonly-prepare.md'  = 'filemanager_readonly_prepare'
+        'scripts\tasks\calculator-readonly-prepare.md'   = 'calculator_readonly_prepare'
+        'scripts\tasks\weather-readonly-check.md'        = 'weather_readonly_prepare'
+        'scripts\tasks\recorder-readonly-prepare.md'     = 'recorder_readonly_prepare'
+        'scripts\tasks\browser-readonly-prepare.md'      = 'browser_readonly_prepare'
+        'scripts\tasks\music-readonly-prepare.md'        = 'music_readonly_prepare'
+        'scripts\tasks\notifications-readonly-digest.md' = 'notifications_readonly_digest'
+        'scripts\tasks\douyin-readonly-browse.md'        = 'douyin_readonly_prepare'
     }
     foreach ($relTask in $tasks) {
         $taskFile = Join-Path $repoRoot $relTask

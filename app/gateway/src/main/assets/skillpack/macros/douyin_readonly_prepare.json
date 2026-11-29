@@ -1,0 +1,69 @@
+{
+  "id": "douyin_readonly_prepare",
+  "version": 1,
+  "app": "抖音",
+  "expect_package": "com.ss.android.ugc.aweme",
+  "description": "纯只读检查前台非系统拦截后拉起抖音并等待目标包名进入前台（因短视频自动播放流持续刷新无障碍树，跳过不适用于视频流的 wait_for(idle) 静默等待），若出现「我知道了」非保护词提示按钮则安全具名点击关闭（未出现时自动跳过），随后采集完整快照交回大脑阅读；严禁双击、点赞、收藏、关注、评论、私信、分享、打赏或代登录。",
+  "readonly": true,
+  "verified": "2026-11-29",
+  "params": {},
+  "steps": [
+    {
+      "id": "check_foreground",
+      "tool": "foreground_app",
+      "args": {},
+      "assertions": {
+        "not_packages": ["com.vivo.appfilter"]
+      }
+    },
+    {
+      "id": "launch_douyin",
+      "tool": "app_launch",
+      "args": {
+        "name": "抖音"
+      }
+    },
+    {
+      "id": "wait_douyin_foreground",
+      "tool": "wait_for",
+      "args": {
+        "condition": "app_foreground",
+        "package": "com.ss.android.ugc.aweme",
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "id": "find_dismiss_notice",
+      "tool": "ui_find",
+      "args": {
+        "text": "我知道了",
+        "role": "button",
+        "scroll_search": false
+      },
+      "optional": true,
+      "save_ref": "dismiss_notice"
+    },
+    {
+      "id": "dismiss_notice",
+      "tool": "ui_action",
+      "args": {
+        "ref": "{{ref:dismiss_notice}}",
+        "action": "click"
+      },
+      "skip_if_ref_missing": true
+    },
+    {
+      "id": "read_douyin_snapshot",
+      "tool": "ui_snapshot",
+      "args": {
+        "scope": "full"
+      },
+      "capture_as_final_snapshot": true,
+      "assertions": {
+        "package_equals": "com.ss.android.ugc.aweme",
+        "blocking_overlay_false": true,
+        "no_login_wall": true
+      }
+    }
+  ]
+}

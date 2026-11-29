@@ -120,6 +120,50 @@ time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,d
         Assert-True ($macroSys.runs -eq 2 -and $macroSys.success -eq 1 -and $macroSys.fail -eq 1) 'macro:system 聚合统计不符'
     }
 
+    Test-Case 'categorizes_extended_macro_system_and_macro_social_excluding_kuaishou' {
+        foreach ($extSys in @('weather', 'recorder', 'browser', 'music', 'notifications', 'notif')) {
+            $slug = "m3-$extSys-readonly-20261129"
+            Assert-True ((Get-LedgerTaskCategory $slug) -ceq 'macro') "$slug 应归类为 macro"
+            Assert-True ((Get-LedgerMacroSubcategory $slug) -ceq 'macro:system') "$slug 应归类为 macro:system"
+        }
+        foreach ($socialApp in @('douyin', 'zhihu', 'weibo')) {
+            $slug = "m3-$socialApp-readonly-20261129"
+            Assert-True ((Get-LedgerTaskCategory $slug) -ceq 'macro') "$slug 应归类为 macro"
+            Assert-True ((Get-LedgerMacroSubcategory $slug) -ceq 'macro:social') "$slug 应归类为 macro:social"
+        }
+        Assert-True ((Get-LedgerMacroSubcategory 'm3-kuaishou-readonly-20261129') -ceq 'macro:other') 'kuaishou 严禁归入 macro:social'
+
+        $extCsvPath = Join-Path $scratch 'ledger-stage6b3b.csv'
+        @"
+time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason
+2026-11-29T09:00:00,m3-weather-readonly-20261129,1,codex,,1,1000,50,500,0,,18,success,,,,
+2026-11-29T09:01:00,m3-recorder-readonly-20261129,1,codex,,1,1000,50,500,0,,19,success,,,,
+2026-11-29T09:02:00,m3-browser-readonly-20261129,1,codex,,1,1000,50,500,0,,20,success,,,,
+2026-11-29T09:03:00,m3-music-readonly-20261129,1,codex,,1,1000,50,500,0,,21,success,,,,
+2026-11-29T09:04:00,m3-notifications-readonly-digest-20261129,1,codex,,1,1000,50,500,0,,16,fail,,,,perm-missing
+2026-11-29T09:05:00,m3-douyin-readonly-20261129,1,codex,,1,1500,80,700,0,,25,success,,,,
+2026-11-29T09:06:00,m3-zhihu-readonly-20261129,1,codex,,1,1400,70,600,0,,24,success,,,,
+2026-11-29T09:07:00,m3-weibo-readonly-20261129,1,codex,,1,1300,60,500,0,,22,paused,,,,
+2026-11-29T09:08:00,m3-kuaishou-excluded-20261129,1,codex,,1,900,40,300,0,,15,fail,,,,safety-denied
+"@ | Set-Content -LiteralPath $extCsvPath -Encoding utf8
+        $extData = Get-LedgerReportData -Path $extCsvPath -SinceDate '2026-11-29' -BrainFilter 'codex'
+        $macroNames = @($extData.macro_breakdown | ForEach-Object { $_.category })
+        $sysIdx = [Array]::IndexOf($macroNames, 'macro:system')
+        $socialIdx = [Array]::IndexOf($macroNames, 'macro:social')
+        $otherIdx = [Array]::IndexOf($macroNames, 'macro:other')
+        Assert-True ($sysIdx -ge 0 -and $socialIdx -gt $sysIdx -and $otherIdx -gt $socialIdx) 'macro_breakdown 排序应为 macro:system -> macro:social -> macro:other'
+
+        $bySub = @{}
+        foreach ($item in $extData.macro_breakdown) { $bySub[$item.category] = $item }
+        Assert-True ($bySub['macro:system'].runs -eq 5 -and $bySub['macro:system'].success -eq 4 -and $bySub['macro:system'].fail -eq 1) '扩展 macro:system 统计不符'
+        Assert-True ($bySub['macro:social'].runs -eq 3 -and $bySub['macro:social'].success -eq 2 -and $bySub['macro:social'].paused -eq 1) 'macro:social 统计不符'
+        Assert-True ($bySub['macro:other'].runs -eq 1) 'kuaishou 应留在 macro:other（1 条）'
+
+        $tableOut = (& $pwshPath -NoProfile -File $scriptPath -LedgerPath $extCsvPath -Since '2026-11-29' -ByMacro) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "report-ledger.ps1 -ByMacro 执行失败，exit=$LASTEXITCODE" }
+        Assert-True ($tableOut.Contains('macro:social', [StringComparison]::Ordinal)) '-ByMacro 应输出 macro:social 细分行'
+    }
+
     Test-Case 'rejects_invalid_since_format' {
         $err = $null
         try { Get-LedgerReportData -Path $csvPath -SinceDate '2026/11/18' | Out-Null } catch { $err = $_ }

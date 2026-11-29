@@ -134,14 +134,20 @@ function Invoke-GatewayColdStartBootstrap {
 
     $initialState = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand
     if ($initialState -ceq 'foreground') {
+        $returnedHome = $false
+        if ($ReturnHome) {
+            $global:LASTEXITCODE = 0
+            & $AdbCommand shell input keyevent KEYCODE_HOME *> $null
+            $returnedHome = ($LASTEXITCODE -eq 0)
+        }
         $a11y = if ($SkipA11yCheck) { $null } else { Read-GatewayAccessibilityStatusReadOnly -AdbCommand $AdbCommand }
         return [pscustomobject]@{
             Ok = $true
             Status = 'already_running'
             ColdStarted = $false
-            ReturnedHome = $false
+            ReturnedHome = $returnedHome
             ServiceState = 'foreground'
-            Message = 'GatewayService 已在前台运行，无需冷态拉起。'
+            Message = if ($returnedHome) { 'GatewayService 已在前台运行，已切回桌面。' } else { 'GatewayService 已在前台运行，无需冷态拉起。' }
             Accessibility = $a11y
         }
     }
