@@ -260,12 +260,12 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'notes_readonly_prepare.json'        = '2026-11-27'
         'filemanager_readonly_prepare.json'  = '2026-11-27'
         'calculator_readonly_prepare.json'   = '2026-11-27'
-        'notifications_readonly_digest.json' = ''
-        'weather_readonly_prepare.json'      = ''
-        'recorder_readonly_prepare.json'     = ''
-        'browser_readonly_prepare.json'      = ''
-        'music_readonly_prepare.json'        = ''
-        'douyin_readonly_prepare.json'       = ''
+        'notifications_readonly_digest.json' = '2026-11-29'
+        'weather_readonly_prepare.json'      = '2026-11-29'
+        'recorder_readonly_prepare.json'     = '2026-11-29'
+        'browser_readonly_prepare.json'      = '2026-11-29'
+        'music_readonly_prepare.json'        = '2026-11-29'
+        'douyin_readonly_prepare.json'       = '2026-11-29'
     }
     foreach ($reqFile in @(
         'xhs_search_prepare.json',
@@ -299,7 +299,7 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
 
 Test-Case 'knowledge_readme_index_covers_all_app_docs' {
     $readme = Get-Content -LiteralPath $readmePath -Raw -Encoding utf8
-    foreach ($rel in @('apps/taobao.md', 'apps/jd.md', 'apps/xiaohongshu.md', 'apps/bilibili.md', 'apps/系统内置App.md', 'apps/deeplinks.md')) {
+    foreach ($rel in @('apps/taobao.md', 'apps/jd.md', 'apps/xiaohongshu.md', 'apps/bilibili.md', 'apps/douyin.md', 'apps/系统内置App.md', 'apps/deeplinks.md')) {
         Assert-True ($readme.Contains($rel, [StringComparison]::Ordinal)) "docs/knowledge/README.md 未索引 $rel"
         $full = Join-Path $repoRoot ("docs\knowledge\" + $rel.Replace('/', '\'))
         Assert-True (Test-Path -LiteralPath $full -PathType Leaf) "索引指向文件不存在：$rel"
