@@ -31,6 +31,11 @@
         <package android:name="com.android.notes" />
         <package android:name="com.android.filemanager" />
         <package android:name="com.android.bbkcalculator" />
+        <package android:name="com.vivo.weather" />
+        <package android:name="com.android.bbksoundrecorder" />
+        <package android:name="com.vivo.browser" />
+        <package android:name="com.android.bbkmusic" />
+        <package android:name="com.ss.android.ugc.aweme" />
     </queries>
 
     <application

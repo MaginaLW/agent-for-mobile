@@ -965,6 +965,10 @@ class MacroEngineExecutionTest {
             Triple("notes_readonly_prepare", "原子笔记", "com.android.notes"),
             Triple("filemanager_readonly_prepare", "文件管理", "com.android.filemanager"),
             Triple("calculator_readonly_prepare", "计算器", "com.android.bbkcalculator"),
+            Triple("weather_readonly_prepare", "天气", "com.vivo.weather"),
+            Triple("recorder_readonly_prepare", "录音机", "com.android.bbksoundrecorder"),
+            Triple("browser_readonly_prepare", "浏览器", "com.vivo.browser"),
+            Triple("music_readonly_prepare", "音乐", "com.android.bbkmusic"),
         )
         for ((macroId, alias, pkg) in targets) {
             val calls = mutableListOf<Pair<String, JSONObject>>()
@@ -1009,5 +1013,220 @@ class MacroEngineExecutionTest {
         assertEquals("handoff_required", blockerRes.getString("status"))
         assertEquals("SYSTEM_BLOCKER", blockerRes.getString("failure_code"))
         assertTrue(blockerRes.getBoolean("blocker_detected"))
+    }
+
+    @Test
+    fun `notifications_readonly_digest queries notifications_list as readonly step and returns final_snapshot`() {
+        assertTrue("notifications_list 应在 ALLOWED_STEP_TOOLS 白名单中", "notifications_list" in MacroContract.ALLOWED_STEP_TOOLS)
+        assertFalse("notifications_list 属纯 R 级，不得加入 MUTATING_STEP_TOOLS", "notifications_list" in MacroContract.MUTATING_STEP_TOOLS)
+
+        val calls = mutableListOf<Pair<String, JSONObject>>()
+        val engine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { emptyList() },
+        ) { tool, args ->
+            calls.add(tool to args)
+            when (tool) {
+                "notifications_list" -> Envelope.ok(
+                    JSONObject()
+                        .put(
+                            "notifications",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "n-1234567890ab")
+                                    .put("package", "com.vivo.weather")
+                                    .put("title", "天气提醒")
+                                    .put("text", "今日多云转晴"),
+                            ),
+                        )
+                        .put("count", 1)
+                        .put("matched_count", 1)
+                        .put("total_active", 2)
+                        .put("blocked_filtered_count", 0)
+                        .put("self_excluded_count", 1)
+                        .put("truncated", false)
+                        .put("limit", args.getInt("limit"))
+                        .put("channel_state", "connected"),
+                    ctx("com.android.launcher"),
+                    "nf-1",
+                )
+                else -> error("notifications_readonly_digest 不得调用其他工具：$tool")
+            }
+        }
+
+        val res = engine.run(JSONObject().put("name", "notifications_readonly_digest").put("params", JSONObject()))
+        assertEquals("completed", res.getString("status"))
+        assertEquals(1, res.getInt("steps_executed"))
+        assertEquals(listOf("notifications_list"), calls.map { it.first })
+        assertEquals(20, calls[0].second.getInt("limit"))
+        assertTrue(res.has("final_snapshot"))
+        val snapshot = res.getJSONObject("final_snapshot")
+        assertEquals(1, snapshot.getInt("count"))
+        assertEquals("connected", snapshot.getString("channel_state"))
+        assertEquals("天气提醒", snapshot.getJSONArray("notifications").getJSONObject(0).getString("title"))
+    }
+
+    @Test
+    fun `notifications_readonly_digest aborts as safety terminal with handoff_allowed false on E_PERM_MISSING`() {
+        val calls = mutableListOf<String>()
+        val engine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { emptyList() },
+        ) { tool, _ ->
+            calls.add(tool)
+            Envelope.err(
+                GatewayError(ErrorCode.E_PERM_MISSING, "未授予执行网关通知使用权", channel = "notif"),
+                ctx("com.android.launcher"),
+                "nf-perm-1",
+            )
+        }
+
+        try {
+            engine.run(JSONObject().put("name", "notifications_readonly_digest").put("params", JSONObject()))
+            fail("E_PERM_MISSING 必须作为安全终态抛出 GatewayError")
+        } catch (e: GatewayError) {
+            assertEquals(ErrorCode.E_PERM_MISSING, e.code)
+            assertFalse(e.retryable)
+            assertEquals(false, e.extra?.getBoolean("handoff_allowed"))
+            assertEquals("notifications_readonly_digest", e.extra?.getString("macro_id"))
+            assertEquals("read_notifications_snapshot", e.extra?.getString("failed_step"))
+            assertEquals(listOf("notifications_list"), calls)
+        }
+    }
+
+    @Test
+    fun `notifications_readonly_digest aborts as safety terminal with handoff_allowed false on E_BLOCKED`() {
+        val calls = mutableListOf<String>()
+        val engine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { emptyList() },
+        ) { tool, _ ->
+            calls.add(tool)
+            Envelope.err(
+                GatewayError(ErrorCode.E_BLOCKED, "前台处于敏感黑名单应用，拒绝读取通知", channel = "safety"),
+                ctx("com.eg.android.AlipayGphone"),
+                "nf-blk-1",
+            )
+        }
+
+        try {
+            engine.run(JSONObject().put("name", "notifications_readonly_digest").put("params", JSONObject()))
+            fail("E_BLOCKED 必须作为安全终态抛出 GatewayError")
+        } catch (e: GatewayError) {
+            assertEquals(ErrorCode.E_BLOCKED, e.code)
+            assertFalse(e.retryable)
+            assertEquals(false, e.extra?.getBoolean("handoff_allowed"))
+            assertEquals("notifications_readonly_digest", e.extra?.getString("macro_id"))
+            assertEquals("read_notifications_snapshot", e.extra?.getString("failed_step"))
+            assertEquals(listOf("notifications_list"), calls)
+        }
+    }
+
+    @Test
+    fun `douyin_readonly_prepare handles optional notice dismiss, ignores bare login text, and hands off on login wall or blocker`() {
+        val douyinLoginKeywords = listOf("手机号登录", "验证码登录", "一键登录", "请先登录", "登录后查看更多", "扫码登录")
+
+        val clickCalls = mutableListOf<Pair<String, JSONObject>>()
+        val clickEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { douyinLoginKeywords },
+        ) { tool, args ->
+            clickCalls.add(tool to args)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "dy-1")
+                "app_launch" -> Envelope.ok(JSONObject().put("launched", true).put("foreground_verified", true), ctx("com.ss.android.ugc.aweme"), "dy-2")
+                "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("com.ss.android.ugc.aweme"), "dy-3")
+                "ui_find" -> Envelope.ok(
+                    JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-notice").put("text", "我知道了"))),
+                    ctx("com.ss.android.ugc.aweme"),
+                    "dy-4",
+                )
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("com.ss.android.ugc.aweme"), "dy-5")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", false)
+                        .put("count", 2)
+                        .put(
+                            "elements",
+                            JSONArray()
+                                .put(JSONObject().put("ref", "e0").put("text", "登录").put("desc", ""))
+                                .put(JSONObject().put("ref", "e1").put("text", "公开推荐视频标题").put("desc", "")),
+                        ),
+                    ctx("com.ss.android.ugc.aweme"),
+                    "dy-6",
+                )
+                else -> error("unexpected tool: $tool")
+            }
+        }
+        val clickedRes = clickEngine.run(JSONObject().put("name", "douyin_readonly_prepare").put("params", JSONObject()))
+        assertEquals("completed", clickedRes.getString("status"))
+        assertEquals(8, clickedRes.getInt("steps_executed"))
+        assertEquals(0, clickedRes.getJSONArray("skipped_steps").length())
+        assertEquals("抖音", clickCalls.first { it.first == "app_launch" }.second.getString("name"))
+        val findArgs = clickCalls.first { it.first == "ui_find" }.second
+        assertEquals("button", findArgs.optString("role"))
+        assertEquals("我知道了", findArgs.optString("text"))
+        assertFalse(findArgs.optBoolean("scroll_search", true))
+        assertEquals("e-notice", clickCalls.first { it.first == "ui_action" }.second.getString("ref"))
+
+        val absentCalls = mutableListOf<String>()
+        val absentEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { douyinLoginKeywords },
+        ) { tool, _ ->
+            absentCalls.add(tool)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "dya-1")
+                "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("com.ss.android.ugc.aweme"), "dya-2")
+                "ui_find" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "未见我知道了"), ctx("com.ss.android.ugc.aweme"), "dya-3")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", false)
+                        .put("count", 1)
+                        .put("elements", JSONArray().put(JSONObject().put("ref", "e1").put("text", "推荐").put("desc", ""))),
+                    ctx("com.ss.android.ugc.aweme"),
+                    "dya-4",
+                )
+                else -> error("未命中的可选按钮不应触发：$tool")
+            }
+        }
+        val absentRes = absentEngine.run(JSONObject().put("name", "douyin_readonly_prepare").put("params", JSONObject()))
+        assertEquals("completed", absentRes.getString("status"))
+        assertFalse("ui_action" in absentCalls)
+        assertEquals(
+            listOf("find_dismiss_notice_prompt", "dismiss_notice_prompt"),
+            (0 until absentRes.getJSONArray("skipped_steps").length()).map {
+                absentRes.getJSONArray("skipped_steps").getString(it)
+            },
+        )
+
+        val loginWallEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { douyinLoginKeywords },
+        ) { tool, _ ->
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "dyl-1")
+                "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("com.ss.android.ugc.aweme"), "dyl-2")
+                "ui_find" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "未见弹窗"), ctx("com.ss.android.ugc.aweme"), "dyl-3")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", false)
+                        .put("elements", JSONArray().put(JSONObject().put("text", "手机号登录查看更多内容").put("desc", ""))),
+                    ctx("com.ss.android.ugc.aweme"),
+                    "dyl-4",
+                )
+                else -> error("unexpected tool: $tool")
+            }
+        }
+        val loginRes = loginWallEngine.run(JSONObject().put("name", "douyin_readonly_prepare").put("params", JSONObject()))
+        assertEquals("handoff_required", loginRes.getString("status"))
+        assertEquals("LOGIN_WALL", loginRes.getString("failure_code"))
+        assertTrue(loginRes.getBoolean("blocker_detected"))
     }
 }

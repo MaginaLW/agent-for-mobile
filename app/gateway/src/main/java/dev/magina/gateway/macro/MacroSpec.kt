@@ -52,6 +52,7 @@ internal object MacroContract {
     val ALLOWED_STEP_TOOLS = setOf(
         "foreground_app",
         "system_get_state",
+        "notifications_list",
         "skillpack_lookup",
         "app_launch",
         "open_uri",

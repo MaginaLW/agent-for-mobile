@@ -190,8 +190,68 @@ class MacroCatalogAssetTest {
             )
         }
 
+        val notificationsDigest = catalog.find("notifications_readonly_digest")
+        assertNotNull("必须加载 notifications_readonly_digest", notificationsDigest)
+        assertEquals("设置", notificationsDigest!!.app)
+        assertEquals("com.android.settings", notificationsDigest.expectPackage)
+        assertEquals("", notificationsDigest.verified)
+        assertTrue(notificationsDigest.readonly)
+        assertTrue(notificationsDigest.params.isEmpty())
+        assertEquals(1, notificationsDigest.steps.size)
+        assertEquals("notifications_list", notificationsDigest.steps[0].tool)
+        assertEquals(20, notificationsDigest.steps[0].argsTemplate.getInt("limit"))
+        assertTrue(notificationsDigest.steps[0].captureAsFinalSnapshot)
+
+        val unverifiedBuiltinExpectations = listOf(
+            "weather_readonly_prepare" to "com.vivo.weather",
+            "recorder_readonly_prepare" to "com.android.bbksoundrecorder",
+            "browser_readonly_prepare" to "com.vivo.browser",
+            "music_readonly_prepare" to "com.android.bbkmusic",
+        )
+        for ((macroId, expectedPkg) in unverifiedBuiltinExpectations) {
+            val spec = catalog.find(macroId)
+            assertNotNull("必须加载 $macroId", spec)
+            assertEquals(expectedPkg, spec!!.expectPackage)
+            assertEquals("", spec.verified)
+            assertTrue("$macroId 必须为只读宏", spec.readonly)
+            assertTrue("$macroId 应无参数", spec.params.isEmpty())
+            assertEquals(5, spec.steps.size)
+            assertTrue(
+                "$macroId 必须仅包含只读前置步骤",
+                spec.steps.all { it.tool in jdReadonlyTools },
+            )
+        }
+
+        val douyin = catalog.find("douyin_readonly_prepare")
+        assertNotNull("必须加载 douyin_readonly_prepare", douyin)
+        assertEquals("抖音", douyin!!.app)
+        assertEquals("com.ss.android.ugc.aweme", douyin.expectPackage)
+        assertEquals("", douyin.verified)
+        assertTrue(douyin.readonly)
+        assertTrue(douyin.params.isEmpty())
+        assertEquals(8, douyin.steps.size)
+        assertTrue(
+            "douyin_readonly_prepare 的 ui_action 必须配置 skip_if_ref_missing=true",
+            douyin.steps.filter { it.tool == "ui_action" }.all { it.skipIfRefMissing },
+        )
+        val douyinDismissStep = douyin.steps.first { it.id == "find_dismiss_notice_prompt" }
+        assertEquals("button", douyinDismissStep.argsTemplate.optString("role"))
+        assertEquals("我知道了", douyinDismissStep.argsTemplate.optString("text"))
+        assertFalse(douyinDismissStep.argsTemplate.optBoolean("scroll_search", true))
+        assertTrue(douyinDismissStep.optional)
+        assertEquals("dismiss_notice", douyinDismissStep.saveRef)
+        assertFalse(
+            "我知道了不应命中危险/确认词",
+            safetyPolicy.containsProtectedActionKeyword("我知道了"),
+        )
+
+        for (absentSocialMacro in listOf("zhihu_readonly_prepare", "weibo_readonly_prepare", "kuaishou_readonly_prepare")) {
+            assertEquals("未安装或已排除 App 不得注册宏：$absentSocialMacro", null, catalog.find(absentSocialMacro))
+        }
+
         for (spec in catalog.all()) {
             assertFalse(pack.isBlockedApp(spec.expectPackage))
+            val findStepBySlot = HashMap<String, MacroStepSpec>()
             for (step in spec.steps) {
                 if (step.tool == "app_launch") {
                     assertTrue(
@@ -199,11 +259,47 @@ class MacroCatalogAssetTest {
                         step.argsTemplate.optString("name").isNotBlank() && !step.argsTemplate.has("app"),
                     )
                 }
+                if (step.tool == "ui_find" && step.saveRef != null) {
+                    findStepBySlot[step.saveRef] = step
+                }
+                if (step.tool == "ui_action") {
+                    assertTrue("${spec.id}/${step.id} ui_action 必须启用 skip_if_ref_missing", step.skipIfRefMissing)
+                    val referencedSlots = MacroContract.extractReferencedRefSlots(step.argsTemplate)
+                    assertTrue("${spec.id}/${step.id} ui_action 必须引用前序 save_ref 槽位", referencedSlots.isNotEmpty())
+                    for (slot in referencedSlots) {
+                        val sourceFind = findStepBySlot[slot]
+                        assertNotNull("${spec.id}/${step.id} 引用的槽位 $slot 缺少 ui_find 来源", sourceFind)
+                        assertTrue("${spec.id}/${sourceFind!!.id} 必须为 optional=true", sourceFind.optional)
+                        assertEquals("${spec.id}/${sourceFind.id} 必须指定 role=button", "button", sourceFind.argsTemplate.optString("role"))
+                        assertFalse(
+                            "${spec.id}/${sourceFind.id} 必须显式配置 scroll_search=false",
+                            sourceFind.argsTemplate.optBoolean("scroll_search", true),
+                        )
+                        val textLabel = sourceFind.argsTemplate.optString("text").trim()
+                        val descLabel = sourceFind.argsTemplate.optString("desc").trim()
+                        assertTrue(
+                            "${spec.id}/${sourceFind.id} 必须提供非空 text 或 desc（严禁无标签点击）",
+                            textLabel.isNotEmpty() || descLabel.isNotEmpty(),
+                        )
+                        if (textLabel.isNotEmpty()) {
+                            assertFalse(
+                                "${spec.id}/${sourceFind.id} 按钮 text「$textLabel」命中 safety.json 保护词表",
+                                safetyPolicy.containsProtectedActionKeyword(textLabel),
+                            )
+                        }
+                        if (descLabel.isNotEmpty()) {
+                            assertFalse(
+                                "${spec.id}/${sourceFind.id} 按钮 desc「$descLabel」命中 safety.json 保护词表",
+                                safetyPolicy.containsProtectedActionKeyword(descLabel),
+                            )
+                        }
+                    }
+                }
             }
         }
 
         val listed = catalog.listForBrain()
-        assertEquals(14, listed.getInt("count"))
+        assertEquals(20, listed.getInt("count"))
         val byId = HashMap<String, JSONObject>()
         val macros = listed.getJSONArray("macros")
         for (i in 0 until macros.length()) {
@@ -236,6 +332,18 @@ class MacroCatalogAssetTest {
         )) {
             assertEquals("verified", byId.getValue(verifiedBuiltinId).getString("status"))
             assertEquals("2026-11-27", byId.getValue(verifiedBuiltinId).getString("verified"))
+        }
+        for (unverifiedNewId in listOf(
+            "notifications_readonly_digest",
+            "weather_readonly_prepare",
+            "recorder_readonly_prepare",
+            "browser_readonly_prepare",
+            "music_readonly_prepare",
+            "douyin_readonly_prepare",
+        )) {
+            assertEquals("candidate_unverified", byId.getValue(unverifiedNewId).getString("status"))
+            assertEquals("", byId.getValue(unverifiedNewId).getString("verified"))
+            assertTrue(byId.getValue(unverifiedNewId).getBoolean("readonly"))
         }
     }
 

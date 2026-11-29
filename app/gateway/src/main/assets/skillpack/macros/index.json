@@ -13,6 +13,12 @@
     "calendar_readonly_prepare.json",
     "notes_readonly_prepare.json",
     "filemanager_readonly_prepare.json",
-    "calculator_readonly_prepare.json"
+    "calculator_readonly_prepare.json",
+    "notifications_readonly_digest.json",
+    "weather_readonly_prepare.json",
+    "recorder_readonly_prepare.json",
+    "browser_readonly_prepare.json",
+    "music_readonly_prepare.json",
+    "douyin_readonly_prepare.json"
   ]
 }

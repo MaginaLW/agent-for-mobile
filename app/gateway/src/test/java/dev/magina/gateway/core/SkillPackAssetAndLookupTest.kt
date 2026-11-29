@@ -112,11 +112,32 @@ class SkillPackAssetAndLookupTest {
             "com.android.notes",
             "com.android.filemanager",
             "com.android.bbkcalculator",
+            "com.vivo.weather",
+            "com.android.bbksoundrecorder",
+            "com.vivo.browser",
+            "com.android.bbkmusic",
+            "com.ss.android.ugc.aweme",
         )
         assertTrue(
             "app_guides 必须覆盖目标 App 集合",
             pack.appGuides.keys.containsAll(expectedGuidePackages),
         )
+        for (excludedAlias in listOf("快手", "知乎", "微博")) {
+            assertFalse("未安装或已排除 App 不得写入 aliases：$excludedAlias", excludedAlias in pack.appAliases)
+        }
+        for (excludedPkg in listOf("com.smile.gifmaker", "com.kuaishou.nebula", "com.zhihu.android", "com.sina.weibo", "com.ss.android.ugc.trill")) {
+            assertFalse("未安装或已排除包名不得写入 aliases：$excludedPkg", excludedPkg in registeredPackages)
+            assertFalse("未安装或已排除包名不得写入 app_guides：$excludedPkg", excludedPkg in pack.appGuides)
+        }
+        val douyinGuide = pack.appGuides["com.ss.android.ugc.aweme"]
+        assertNotNull("app_guides 必须包含抖音", douyinGuide)
+        assertTrue("抖音 login_wall_keywords 不能为空", douyinGuide!!.loginWallKeywords.isNotEmpty())
+        assertFalse("抖音 login_wall_keywords 绝不能包含裸词「登录」", "登录" in douyinGuide.loginWallKeywords)
+        assertTrue("抖音 login_wall_keywords 应包含明确阻断词", "手机号登录" in douyinGuide.loginWallKeywords && "请先登录" in douyinGuide.loginWallKeywords)
+        val douyinReadonlyJoined = douyinGuide.readonlyRules.joinToString("\n")
+        for (forbiddenAction in listOf("双击", "点赞", "收藏", "关注", "评论", "私信", "分享", "打赏")) {
+            assertTrue("抖音 readonly_rules 必须明确禁止「$forbiddenAction」", douyinReadonlyJoined.contains(forbiddenAction))
+        }
         for ((pkg, guide) in pack.appGuides) {
             assertTrue("app_guides key=$pkg 不在 aliases 值集合内", pkg in registeredPackages)
             assertTrue("app_guides[$pkg].preGuards 不得为空", guide.preGuards.isNotEmpty())
@@ -170,6 +191,20 @@ class SkillPackAssetAndLookupTest {
         assertEquals("com.android.BBKClock", clock.getString("package"))
         assertFalse(clock.getBoolean("blocked"))
         assertTrue(clock.has("app_guide"))
+
+        for ((alias, expectedPkg) in listOf(
+            "天气" to "com.vivo.weather",
+            "录音机" to "com.android.bbksoundrecorder",
+            "浏览器" to "com.vivo.browser",
+            "音乐" to "com.android.bbkmusic",
+            "抖音" to "com.ss.android.ugc.aweme",
+        )) {
+            val lookup = pack.lookupForBrain(alias)
+            assertTrue("$alias 应命中技能包", lookup.getBoolean("matched"))
+            assertEquals(expectedPkg, lookup.getString("package"))
+            assertFalse(lookup.getBoolean("blocked"))
+            assertTrue("$alias 应返回 app_guide", lookup.has("app_guide"))
+        }
 
         val alipay = pack.lookupForBrain("支付宝")
         assertTrue(alipay.getBoolean("matched"))
