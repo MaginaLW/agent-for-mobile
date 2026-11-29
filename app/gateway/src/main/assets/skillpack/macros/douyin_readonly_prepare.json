@@ -3,7 +3,7 @@
   "version": 1,
   "app": "抖音",
   "expect_package": "com.ss.android.ugc.aweme",
-  "description": "纯只读检查前台非系统拦截后拉起抖音，若出现「我知道了」非保护词提示按钮则安全具名点击关闭（未出现时自动跳过），等待页面稳定并采集完整快照交回大脑阅读；严禁双击、点赞、收藏、关注、评论、私信、分享、打赏或代登录。",
+  "description": "纯只读检查前台非系统拦截后拉起抖音并等待目标包名进入前台（因短视频自动播放流持续刷新无障碍树，跳过不适用于视频流的 wait_for(idle) 静默等待），若出现「我知道了」非保护词提示按钮则安全具名点击关闭（未出现时自动跳过），随后采集完整快照交回大脑阅读；严禁双击、点赞、收藏、关注、评论、私信、分享、打赏或代登录。",
   "readonly": true,
   "verified": "",
   "params": {},
@@ -33,16 +33,7 @@
       }
     },
     {
-      "id": "wait_douyin_settle",
-      "tool": "wait_for",
-      "args": {
-        "condition": "idle",
-        "quiet_ms": 800,
-        "timeout_ms": 5000
-      }
-    },
-    {
-      "id": "find_dismiss_notice_prompt",
+      "id": "find_dismiss_notice",
       "tool": "ui_find",
       "args": {
         "text": "我知道了",
@@ -53,22 +44,13 @@
       "save_ref": "dismiss_notice"
     },
     {
-      "id": "dismiss_notice_prompt",
+      "id": "dismiss_notice",
       "tool": "ui_action",
       "args": {
         "ref": "{{ref:dismiss_notice}}",
         "action": "click"
       },
       "skip_if_ref_missing": true
-    },
-    {
-      "id": "wait_after_dismiss_settle",
-      "tool": "wait_for",
-      "args": {
-        "condition": "idle",
-        "quiet_ms": 600,
-        "timeout_ms": 4000
-      }
     },
     {
       "id": "read_douyin_snapshot",

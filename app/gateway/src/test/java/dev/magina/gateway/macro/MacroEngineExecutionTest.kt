@@ -1164,8 +1164,16 @@ class MacroEngineExecutionTest {
         }
         val clickedRes = clickEngine.run(JSONObject().put("name", "douyin_readonly_prepare").put("params", JSONObject()))
         assertEquals("completed", clickedRes.getString("status"))
-        assertEquals(8, clickedRes.getInt("steps_executed"))
+        assertEquals(6, clickedRes.getInt("steps_executed"))
         assertEquals(0, clickedRes.getJSONArray("skipped_steps").length())
+        assertEquals(
+            listOf("foreground_app", "app_launch", "wait_for", "ui_find", "ui_action", "ui_snapshot"),
+            clickCalls.map { it.first },
+        )
+        val waitCalls = clickCalls.filter { it.first == "wait_for" }.map { it.second }
+        assertEquals(1, waitCalls.size)
+        assertEquals("app_foreground", waitCalls[0].optString("condition"))
+        assertEquals("com.ss.android.ugc.aweme", waitCalls[0].optString("package"))
         assertEquals("抖音", clickCalls.first { it.first == "app_launch" }.second.getString("name"))
         val findArgs = clickCalls.first { it.first == "ui_find" }.second
         assertEquals("button", findArgs.optString("role"))
@@ -1197,9 +1205,10 @@ class MacroEngineExecutionTest {
         }
         val absentRes = absentEngine.run(JSONObject().put("name", "douyin_readonly_prepare").put("params", JSONObject()))
         assertEquals("completed", absentRes.getString("status"))
+        assertEquals(5, absentRes.getInt("steps_executed"))
         assertFalse("ui_action" in absentCalls)
         assertEquals(
-            listOf("find_dismiss_notice_prompt", "dismiss_notice_prompt"),
+            listOf("find_dismiss_notice", "dismiss_notice"),
             (0 until absentRes.getJSONArray("skipped_steps").length()).map {
                 absentRes.getJSONArray("skipped_steps").getString(it)
             },

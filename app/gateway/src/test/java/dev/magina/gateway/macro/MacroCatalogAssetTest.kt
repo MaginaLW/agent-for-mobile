@@ -229,12 +229,27 @@ class MacroCatalogAssetTest {
         assertEquals("", douyin.verified)
         assertTrue(douyin.readonly)
         assertTrue(douyin.params.isEmpty())
-        assertEquals(8, douyin.steps.size)
+        assertEquals(6, douyin.steps.size)
+        assertEquals(
+            listOf(
+                "check_foreground",
+                "launch_douyin",
+                "wait_douyin_foreground",
+                "find_dismiss_notice",
+                "dismiss_notice",
+                "read_douyin_snapshot",
+            ),
+            douyin.steps.map { it.id },
+        )
+        assertTrue(
+            "douyin_readonly_prepare 不得包含对自动播放短视频流必然超时的 wait_for(idle)",
+            douyin.steps.none { it.tool == "wait_for" && it.argsTemplate.optString("condition") == "idle" },
+        )
         assertTrue(
             "douyin_readonly_prepare 的 ui_action 必须配置 skip_if_ref_missing=true",
             douyin.steps.filter { it.tool == "ui_action" }.all { it.skipIfRefMissing },
         )
-        val douyinDismissStep = douyin.steps.first { it.id == "find_dismiss_notice_prompt" }
+        val douyinDismissStep = douyin.steps.first { it.id == "find_dismiss_notice" }
         assertEquals("button", douyinDismissStep.argsTemplate.optString("role"))
         assertEquals("我知道了", douyinDismissStep.argsTemplate.optString("text"))
         assertFalse(douyinDismissStep.argsTemplate.optBoolean("scroll_search", true))
