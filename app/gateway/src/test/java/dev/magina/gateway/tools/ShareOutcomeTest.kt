@@ -1,7 +1,10 @@
 package dev.magina.gateway.tools
 
+import dev.magina.gateway.core.ErrorCode
+import dev.magina.gateway.core.GatewayError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -69,5 +72,110 @@ class ShareOutcomeTest {
         assertEquals("package", ShareChannel.PACKAGE.wireName)
         assertEquals("chooser", ShareChannel.CHOOSER.wireName)
         assertEquals(3, ShareChannel.entries.size)
+    }
+
+    @Test
+    fun `finishShareResult 在白名单为空时返回 package 范围并按实测保留 landed_activity`() {
+        val withActivity = finishShareResult(
+            channel = ShareChannel.PACKAGE,
+            target = "com.tencent.mm",
+            foregroundVerified = true,
+            acceptableActivities = emptyList(),
+            actualPackage = "com.tencent.mm",
+            actualActivity = " com.tencent.mm.ui.transmit.SelectConversationUI ",
+        )
+        assertTrue(withActivity.getBoolean("shared"))
+        assertEquals("package", withActivity.getString("channel"))
+        assertEquals("com.tencent.mm", withActivity.getString("target"))
+        assertTrue(withActivity.getBoolean("foreground_verified"))
+        assertEquals("package", withActivity.getString("verification_scope"))
+        assertEquals("com.tencent.mm.ui.transmit.SelectConversationUI", withActivity.getString("landed_activity"))
+
+        val blankActivity = finishShareResult(
+            channel = ShareChannel.DIRECT_COMPONENT,
+            target = "com.tencent.mm",
+            foregroundVerified = true,
+            acceptableActivities = emptyList(),
+            actualPackage = "com.tencent.mm",
+            actualActivity = "   ",
+        )
+        assertEquals("direct_component", blankActivity.getString("channel"))
+        assertEquals("package", blankActivity.getString("verification_scope"))
+        assertTrue(blankActivity.isNull("landed_activity"))
+    }
+
+    @Test
+    fun `finishShareResult 在白名单非空时返回 activity 范围与精确 landed_activity`() {
+        val landing = "com.tencent.mm.ui.transmit.MsgRetransmitUI"
+        val result = finishShareResult(
+            channel = ShareChannel.DIRECT_COMPONENT,
+            target = "com.tencent.mm",
+            foregroundVerified = true,
+            acceptableActivities = listOf(landing),
+            actualPackage = "com.tencent.mm",
+            actualActivity = landing,
+        )
+
+        assertEquals("activity", result.getString("verification_scope"))
+        assertEquals(landing, result.getString("landed_activity"))
+    }
+
+    @Test
+    fun `finishShareResult 在 CHOOSER 通道即使传入 actualActivity 也返回双 null`() {
+        val result = finishShareResult(
+            channel = ShareChannel.CHOOSER,
+            target = "",
+            foregroundVerified = null,
+            acceptableActivities = listOf("com.tencent.mm.ui.tools.ShareImgUI"),
+            actualPackage = "com.android.intentresolver",
+            actualActivity = "com.android.intentresolver.ChooserActivity",
+        )
+
+        assertTrue(result.getBoolean("shared"))
+        assertEquals("chooser", result.getString("channel"))
+        assertTrue(result.isNull("foreground_verified"))
+        assertTrue(result.isNull("verification_scope"))
+        assertTrue(result.isNull("landed_activity"))
+    }
+
+    @Test
+    fun `finishShareResult 验不上前台时抛 E_VERIFY_FAIL 并附带诊断载荷与 appfilter 兜底`() {
+        val blockerErr = assertThrows(GatewayError::class.java) {
+            finishShareResult(
+                channel = ShareChannel.DIRECT_COMPONENT,
+                target = "com.tencent.mm",
+                foregroundVerified = false,
+                acceptableActivities = listOf("com.tencent.mm.ui.tools.ShareImgUI"),
+                actualPackage = "com.vivo.appfilter",
+                actualActivity = "com.vivo.appfilter.InterceptActivity",
+            )
+        }
+        assertEquals(ErrorCode.E_VERIFY_FAIL, blockerErr.code)
+        assertEquals("intent", blockerErr.channel)
+        assertFalse(blockerErr.retryable)
+        assertTrue(blockerErr.message.orEmpty().contains("3000ms"))
+        assertTrue(blockerErr.message.orEmpty().contains("ShareImgUI"))
+        assertTrue(blockerErr.message.orEmpty().contains("com.vivo.appfilter/com.vivo.appfilter.InterceptActivity"))
+        assertTrue(blockerErr.fallback.contains("前台停在系统拦截弹窗（com.vivo.appfilter），立即停下交现场用户处理弹窗"))
+        assertEquals("com.tencent.mm", blockerErr.extra?.getString("expect_package"))
+        assertEquals("com.vivo.appfilter", blockerErr.extra?.getString("actual_package"))
+        assertEquals("com.vivo.appfilter.InterceptActivity", blockerErr.extra?.getString("actual_activity"))
+        assertEquals("activity", blockerErr.extra?.getString("verification_scope"))
+
+        val genericErr = assertThrows(GatewayError::class.java) {
+            finishShareResult(
+                channel = ShareChannel.PACKAGE,
+                target = "com.tencent.mm",
+                foregroundVerified = false,
+                acceptableActivities = emptyList(),
+                actualPackage = "",
+                actualActivity = null,
+            )
+        }
+        assertEquals("app_launch(com.tencent.mm) 后按技能包页面地图走 UI 导航", genericErr.fallback)
+        assertEquals("com.tencent.mm", genericErr.extra?.getString("expect_package"))
+        assertTrue(genericErr.extra?.isNull("actual_package") == true)
+        assertTrue(genericErr.extra?.isNull("actual_activity") == true)
+        assertEquals("package", genericErr.extra?.getString("verification_scope"))
     }
 }

@@ -157,18 +157,24 @@ object IntentTools {
         if (target != null) {
             val pkg = Gateway.skills.resolvePackage(target)
             ensureTargetPackageAllowed(pkg, Gateway.skills::isBlockedApp)
+            // 落地白名单缺省 = 回落包级（历史行为），非空则收紧到 activity 级。
+            val acceptableActivities = Gateway.skills.shareLandingActivities[pkg].orEmpty()
             val direct = Gateway.skills.shareComponents[pkg]
             if (direct != null) {
                 // 组件失效（如微信改版）→ 静默降级 package 定向（网关内机械回退，spec §3）
                 val started = runCatching {
                     ctx.startActivity(Intent(base).setComponent(ComponentName(pkg, direct)))
                 }.isSuccess
-                if (started) return finishShare(
-                    ShareChannel.DIRECT_COMPONENT, pkg, awaitLanding(pkg),
-                )
+                if (started) {
+                    val verified = SystemTools.waitForegroundLanding(pkg, acceptableActivities, VERIFY_TIMEOUT_MS)
+                    return finishShare(ShareChannel.DIRECT_COMPONENT, pkg, verified, acceptableActivities)
+                }
             }
             val started = runCatching { ctx.startActivity(Intent(base).setPackage(pkg)) }.isSuccess
-            if (started) return finishShare(ShareChannel.PACKAGE, pkg, awaitLanding(pkg))
+            if (started) {
+                val verified = SystemTools.waitForegroundLanding(pkg, acceptableActivities, VERIFY_TIMEOUT_MS)
+                return finishShare(ShareChannel.PACKAGE, pkg, verified, acceptableActivities)
+            }
         }
         val chooser = Intent.createChooser(base, "分享").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
@@ -177,39 +183,35 @@ object IntentTools {
             throw GatewayError(ErrorCode.E_NOT_FOUND, "无可分享的接收方", channel = "intent")
         }
         // 系统面板没有已知目标包，前台无从验起：如实报 null，不冒充验过。
-        return finishShare(ShareChannel.CHOOSER, target ?: "", null)
+        return finishShare(ShareChannel.CHOOSER, target ?: "", null, emptyList())
     }
-
-    /**
-     * 等目标包落地；技能包给该包配了落地 activity 白名单就一并收紧到 activity 级。
-     * 白名单缺省 = 回落包级（历史行为），不是"没有可接受项"。
-     */
-    private fun awaitLanding(pkg: String): Boolean = SystemTools.waitForegroundLanding(
-        pkg, Gateway.skills.shareLandingActivities[pkg].orEmpty(), VERIFY_TIMEOUT_MS,
-    )
 
     private fun finishShare(
         channel: ShareChannel,
         target: String,
         foregroundVerified: Boolean?,
+        acceptableActivities: List<String> = emptyList(),
     ): JSONObject {
-        val outcome = resolveShareOutcome(channel, target, foregroundVerified)
-        if (outcome.verifyFailed) throw GatewayError(
-            ErrorCode.E_VERIFY_FAIL,
-            "分享已发出但 ${VERIFY_TIMEOUT_MS}ms 内前台不是 ${outcome.target}" +
-                "（${outcome.channel.wireName} 通道；OriginOS 深链假成功模式）",
-            channel = "intent", retryable = false,
-            fallback = "app_launch(${outcome.target}) 后按技能包页面地图走 UI 导航",
+        val (actualPkg, actualAct) = if (channel == ShareChannel.CHOOSER) {
+            null to null
+        } else {
+            val a11y = GatewayA11yService.instance
+            val pkg = a11y?.let { runCatching { it.foregroundPackage() }.getOrNull() }
+            val act = a11y?.let { runCatching { it.foregroundActivity() }.getOrNull() }
+            pkg to act
+        }
+        return finishShareResult(
+            channel = channel,
+            target = target,
+            foregroundVerified = foregroundVerified,
+            acceptableActivities = acceptableActivities,
+            actualPackage = actualPkg,
+            actualActivity = actualAct,
         )
-        return JSONObject()
-            .put("shared", true)
-            .put("channel", outcome.channel.wireName)
-            .put("target", outcome.target)
-            .put("foreground_verified", outcome.foregroundVerified ?: JSONObject.NULL)
     }
-
-    private const val VERIFY_TIMEOUT_MS = 3000L
 }
+
+private const val VERIFY_TIMEOUT_MS = 3000L
 
 /** 调用内研究轨迹；只保存应用内部事实，不能用来证明系统接收或整个窗口从未落地。 */
 internal class IntentSendObservation(
@@ -325,6 +327,68 @@ internal fun resolveShareOutcome(
     foregroundVerified = foregroundVerified,
     verifyFailed = channel != ShareChannel.CHOOSER && foregroundVerified == false,
 )
+
+/**
+ * 组装 `share_text` / `share_file` 终态结果或抛出 `E_VERIFY_FAIL`。
+ * 抽成不碰 Android 类型的顶层纯函数，便于在纯 JVM 单测里验证 `verification_scope`、
+ * `landed_activity` 与 `com.vivo.appfilter` 拦截弹窗的错误载荷。
+ */
+internal fun finishShareResult(
+    channel: ShareChannel,
+    target: String,
+    foregroundVerified: Boolean?,
+    acceptableActivities: List<String> = emptyList(),
+    actualPackage: String? = null,
+    actualActivity: String? = null,
+): JSONObject {
+    val outcome = resolveShareOutcome(channel, target, foregroundVerified)
+    val verificationScope: String? = when {
+        channel == ShareChannel.CHOOSER -> null
+        acceptableActivities.isEmpty() -> "package"
+        else -> "activity"
+    }
+    val normalizedPkg = actualPackage?.trim()?.takeIf { it.isNotEmpty() }
+    val normalizedAct = actualActivity?.trim()?.takeIf { it.isNotEmpty() }
+    if (outcome.verifyFailed) {
+        val expectedDesc = if (acceptableActivities.isEmpty()) {
+            outcome.target
+        } else {
+            "${outcome.target}/${acceptableActivities.joinToString("|")}"
+        }
+        val actualSuffix = when {
+            normalizedPkg != null && normalizedAct != null -> "，当前前台为 $normalizedPkg/$normalizedAct"
+            normalizedPkg != null -> "，当前前台为 $normalizedPkg"
+            normalizedAct != null -> "，当前前台 Activity 为 $normalizedAct"
+            else -> ""
+        }
+        val message = "分享已发出但 ${VERIFY_TIMEOUT_MS}ms 内前台不是 $expectedDesc$actualSuffix" +
+            "（${outcome.channel.wireName} 通道；OriginOS 深链假成功模式）"
+        val fallback = if (normalizedPkg == "com.vivo.appfilter") {
+            "前台停在系统拦截弹窗（com.vivo.appfilter），立即停下交现场用户处理弹窗；或 app_launch(${outcome.target}) 后按技能包页面地图走 UI 导航"
+        } else {
+            "app_launch(${outcome.target}) 后按技能包页面地图走 UI 导航"
+        }
+        throw GatewayError(
+            ErrorCode.E_VERIFY_FAIL,
+            message,
+            channel = "intent",
+            retryable = false,
+            fallback = fallback,
+            extra = JSONObject()
+                .put("expect_package", outcome.target)
+                .put("actual_package", normalizedPkg ?: JSONObject.NULL)
+                .put("actual_activity", normalizedAct ?: JSONObject.NULL)
+                .put("verification_scope", verificationScope ?: JSONObject.NULL),
+        )
+    }
+    return JSONObject()
+        .put("shared", true)
+        .put("channel", outcome.channel.wireName)
+        .put("target", outcome.target)
+        .put("foreground_verified", outcome.foregroundVerified ?: JSONObject.NULL)
+        .put("verification_scope", verificationScope ?: JSONObject.NULL)
+        .put("landed_activity", if (channel == ShareChannel.CHOOSER) JSONObject.NULL else (normalizedAct ?: JSONObject.NULL))
+}
 
 /** intent_send 分派成功后的终态：有目标但没取得正向前台证据时必须 E_VERIFY_FAIL。 */
 internal data class IntentSendOutcome(
