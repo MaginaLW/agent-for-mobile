@@ -3,7 +3,10 @@
 本规程用于指导在 PA2553（Android 16）上通过无线调试（Wireless Debugging）接入托管助手派单链，并与 USB 有线设备共存时保持显式设备锁定与端口隔离。
 
 > [!NOTE]
-> **验证状态说明**：显式 `-Serial` 与独立 `-LocalPort 18848` 已于 2026-12-05 在 PA2553 USB 真机完成只读冒烟验证（`bootstrap-gateway` + `run-daily-readonly -Tasks settings` 全绿，[验收记录](../runs/2026-12-05-PA2553-阶段9A与9B真机验收.md#6-阶段-9c-显式--serial-与独立--localport-18848-只读冒烟)）；无线调试开启后的配对与休眠重连稳定性仍待开启无线调试后实测补齐。当前已通过离线回归验证全链路 `-Serial` / `-LocalPort` 参数校验、多机 fail-fast、端口转发所有权隔离、回环守卫及局域网 IP 脱敏。
+> **验证状态说明**：
+> - 显式 `-Serial` 与独立 `-LocalPort 18848` 已于 2026-12-05 在 PA2553 USB 真机完成只读冒烟验证（`bootstrap-gateway` + `run-daily-readonly -Tasks settings` 全绿，[12-05 验收记录](../runs/2026-12-05-PA2553-阶段9A与9B真机验收.md#6-阶段-9c-显式--serial-与独立--localport-18848-只读冒烟)）；
+> - 2026-12-06 已在 PA2553 真机完成无线 ADB 四项核心验收（[12-06 验收记录](../runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md#1-阶段-9cpa2553-无线-adb-真机验收44-pass)）：无线连接与 USB 共存、`bootstrap-gateway` 无 `-Serial` 立即 fail-fast（`multiple_devices`）、显式无线 `-Serial` + `-LocalPort 18848` 跑通 `settings`（`20s success`，零 IP 泄漏且配置维持 `8848`），以及 `adb disconnect` 后立即 fail-closed（`device_unavailable`）；
+> - 无线调试在设备长时休眠后的重连稳定性维持按需后续观测。
 
 ## 架构边界：为什么网关 `McpServer` 仍只绑定设备回环 `127.0.0.1:8848`
 

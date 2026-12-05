@@ -446,6 +446,7 @@ API 36 隔离实验随后验证了一种独立对应方式。实验输入法读�
 - **微信内相册选择器的「截屏」下拉筛选会回弹**（M0.5 复现 3 次）→ 选图改走系统相册或 media_query + share_file。
 - **vivo 相册（com.vivo.gallery）a11y 树完整可用**：相册 → 截屏 → 打开图片 → 分享 → 微信 → 文件传输助手 全程元素定位走通，是跨 app 图片任务的推荐兜底路径。
 - **确认卡会遮挡会话页输入条**（2026-07-22）：人工核对要在打字落框时看文本，卡出现后只核卡上字段。
+- **横屏绿底「发送」钮双跑 OCR 外扩嵌套框去重**（2026-12-06，[12-06 验收记录](../../runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md#2-阶段-9b微信受控-send-text-首轮实测安全止损--根因离线修复)）：PA2553 `run-wechat-controlled.ps1 -Action send-text`（`55s`, `reported-fail`）证实右窗输入经 `IME_CURSOR_ANCHOR` + `ime_commit_ocr` 录入与读回一致后，发前 `ui_find(text="发送")` 因 `OcrEngine` 原图（`[2674,1877,2750,1914]` `conf=0.70`）与对比度增强图（`[2651,1876,2789,1918]` `conf=0.57`）产生 `IoU=0.485 < 0.50` 但包含占比 `1.00` 的双框而被保留为 2 个 `ref`，触发模板唯一命中门禁安全止损（零重试、零明文泄漏）。已在 `OcrEngine.isSameRegionRect` 补包含占比去重（`SAME_REGION_CONTAINMENT=0.8` + `SAME_REGION_NESTED_MIN_IOU=0.25`），待重装 APK 复测。
 
 ## 深链 / 分享（🔵 待验证项见 [deeplinks.md](deeplinks.md)）
 

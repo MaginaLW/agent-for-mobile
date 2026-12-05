@@ -1,6 +1,6 @@
 # 项目状态
 
-> 更新 2026-12-05。本页只写：现在能做什么、卡在哪、下一步。待办与有效决定见 [backlog](docs/backlog.md)。
+> 更新 2026-12-06。本页只写：现在能做什么、卡在哪、下一步。待办与有效决定见 [backlog](docs/backlog.md)。
 > 2026-11-15 之前的过程记录、平板双窗研究和历史状态已移出主树，需要时用 `git show e1bae37:<路径>` 查看（如 `git show e1bae37:STATUS.md`）。
 
 ## 现在能做什么
@@ -20,9 +20,9 @@
 ## 卡在哪与已知边界
 
 - **结构性瓶颈（阶段 9 收口中）**：
-  1. 阶段 9A `morning` 单会话降本已真机闭环；
-  2. 22 枚宏中 **20 枚已转正**（`taobao_search_prepare` + `taobao://s.taobao.com` 已转正；`bili_search_prepare` 已改用 `Search Icon` 选择器待重装复测，微信受控快捷工作流待真机实测）；
-  3. 阶段 9C `-Serial` / `-LocalPort 18848` 已于 PA2553 USB 真机只读冒烟通过，无线调试开启后的配对与休眠重连稳定性待开启无线调试后实测补齐。
+  1. 阶段 9A `morning` 单会话降本与阶段 9C 无线 ADB（含多机 fail-fast、`-LocalPort 18848`、断连 fail-closed 与零 IP 泄漏）均已真机闭环；
+  2. 22 枚宏中 **20 枚已转正**（`taobao_search_prepare` + `taobao://s.taobao.com` 已转正；`bili_search_prepare` `Search Icon` 选择器待重装复测）；
+  3. 微信受控 `send-text` 首轮实测暴露 `OcrEngine` 双跑包含框 `IoU=0.485 / containment=1.00` 触发唯一命中门禁安全止损（零重试、零泄漏），已在 `OcrEngine.isSameRegionRect` 离线修复待重装 APK 复测。
 - **ROM 与页面边界（已归因，非阻断）**：
   - `com.android.settings` 前台会触发 `com.vivo.safecenter` 撤销无障碍，状态与通知只读一律走 L1/L3 API-first（[vivo 记录](docs/knowledge/android/vivo-originos.md)）；
   - `com.android.filemanager` 留置前台再切独立 App 会触发 `window_id_mismatch`，切离须返回桌面或冷启（[系统内置App.md](docs/knowledge/apps/系统内置App.md)）；
@@ -32,8 +32,8 @@
 ## 下一步
 
 1. **阶段 9A（P0，PA2553 A/B 实测闭环）**：`-Suite morning -SessionMode single-session` 实测 `46s`（`-45.2%`）/ `162,786 in_tok`（`-22.5%`）/ `25,314 uncached`（`-70.0%`），已写入 [cost.md](docs/knowledge/brain/cost.md) 与 [阶段 9A/9B 验收](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)。
-2. **阶段 9B（P1，部分转正 + 候选中）**：`taobao_search_prepare` 与 `taobao://s.taobao.com` 已 2/2 实测转正（`2026-12-05`），`-Suite search` 3/3 `success`（`141s`）；`bili_search_prepare` 已修正 `Search Icon` 选择器待重装复测，独立微信受控工作流 [run-wechat-controlled.ps1](scripts/run-wechat-controlled.ps1) 待 PA2553 现场 `ConfirmOverlay` 真机实测。
-3. **阶段 9C（P2，USB 只读冒烟通过，无线调试待开启实测）**：全链路显式 `-Serial` + 独立 `-LocalPort 18848` 已通过 PA2553 USB 真机只读冒烟（`bootstrap-gateway` + `settings` 29s 全绿，不改写 `8848` 配置）；[无线 ADB runbook](docs/runbooks/PA2553无线ADB接入.md) 无线配对与长时休眠重连稳定性待开启无线调试后实测补齐。
+2. **阶段 9B（P1，部分转正 + 两项待重装复测）**：`taobao_search_prepare` 与 `taobao://s.taobao.com` 已 2/2 实测转正（`2026-12-05`），`-Suite search` 3/3 `success`（`141s`）；`bili_search_prepare`（`Search Icon`）与 `run-wechat-controlled.ps1`（已于 2026-12-06 实测注入读回并通过 `OcrEngine.isSameRegionRect` 修复绿钮双框去重，见 [12-06 验收](docs/runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md)）待同批重装新版 APK 复测。
+3. **阶段 9C（P2，USB + 无线 ADB 真机验收通过）**：全链路显式 `-Serial` + 独立 `-LocalPort 18848` 已先后通过 PA2553 USB（`29s`）与无线 ADB 四项核心验收（连接/USB 共存、多机 `multiple_devices` fail-fast、无线 `-LocalPort 18848` `20s success` 零 IP 泄漏、断连 `device_unavailable` fail-closed）；无线休眠长时重连按需后续观测。
 4. **按需尾项与远期（阶段 10 / 暂缓）**：其余 4 个摸底未注册内置 App、低频弹窗自然复现、横屏左窗→冷启单笔连跑、标准竖屏 P0、PC 定时早报与离线 trace 宏草案均按需后置；`notification_reply` / `ui_diff` / `app_stop` 维持下架。
 
 ## 已闭环阶段索引
@@ -61,4 +61,4 @@
 | M1 自研网关 | 完成核心与日常闭环（PA2553 日常只读、`notifications_list`、M0-4 微信截图分享、`.transport-health.json` 归因均已实机闭环） |
 | M1-T 平板 | 完成横屏主链（同应用平行视界、横屏微信三起点 + 备稿 + `ConfirmOverlay` 发送投递闭环；标准竖屏 P0 按需暂缓） |
 | M2 大脑上机 | 取消 |
-| M3 宏、入口、技能包 | 主体落地（19 项 aliases/`<queries>`、22 枚宏中 20 枚真机转正、淘宝搜索深链转正、9A 单会话 A/B 实测闭环；9C `-Serial`/`-LocalPort 18848` USB 只读冒烟通过） |
+| M3 宏、入口、技能包 | 主体落地（19 项 aliases/`<queries>`、22 枚宏中 20 枚真机转正、淘宝搜索深链转正、9A 单会话 A/B 实测闭环；9C USB 与无线 ADB 核心验收全绿，OcrEngine 双框去重与 B 站搜索宏待同批重装复测） |
