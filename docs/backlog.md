@@ -5,7 +5,7 @@
 
 ## 1. 下一轮任务安排
 
-### 阶段 7A 与阶段 7B 选项 II（2026-12-05 离线完成，待 PA2553 真机验收）
+### 阶段 7A 与阶段 7B 选项 II（2026-12-05 PA2553 真机验收闭环，PR #97 待审）
 
 - **阶段 7A 已离线落地**：
   - `scripts/run-daily-readonly.ps1`：`shopping` 套餐收紧为 `@('taobao')`（保留 `jd` 于白名单注册表）；新增 `.checks/daily-readonly.lock` 批级独占锁（`FileShare::None` 句柄判活、独立 `try/catch` 释放、`-DryRun` 不建锁）、`-ManageGatewayLifecycle`（冷/热态判定、前置预热失败标 `not_executed` 终止、`finally` 仅停自启 `GatewayService`）、严格模式安全的 `ConvertFrom-DailyBootstrapResult`，以及 `BatchId`/`GatewayLifecycle`/`未执行` 计数（`run-daily-readonly-offline.ps1` `15 passed`）。
@@ -14,9 +14,9 @@
 - **阶段 7B 选项 II 已离线落地**：
   - `IntentTools.kt` `finishShareResult` 返回 `verification_scope`/`landed_activity`（`CHOOSER` 置双 `null`），`com.vivo.appfilter` 专项兜底改为仅停等现场用户处理（严禁 `app_launch` 绕行建议），并补齐非 `CHOOSER` 落地后包名一致性 fail-closed 复核；`ShareOutcomeTest.kt` 扩至 `11/11`（`:gateway` `695` Debug / `598` Release 单测与 Lint/Assemble 通过，`skillpack-sync-offline.ps1` `4 passed`、`bootstrap-gateway-offline.ps1` `7 passed`；首轮合流候选亦过 `check.ps1` `14/14`）。
   - `scripts/tasks/m0-4-wechat-screenshot.md` 补齐 `landed_activity`/`verification_scope`/`foreground_app()` 核验与只选「文件传输助手」/`ConfirmOverlay` 纪律，新增零点击/零发送探针卡 `scripts/tasks/wechat-share-landing-probe.md`；`app/gateway/src/main/assets/skillpack/apps.json` 严格保持 `"share_landing_activities": {}`。
-- **PA2553 阶段 7A/7B 实测进展与尾项（2026-12-05，[12-05 验收记录](runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md)）**：
-  1. **阶段 7A 已真机验通核心生命周期**：1A 冷态 `-Suite morning` 4/4 `success`（`76s`、`cold_started_and_stopped` → `(nothing)`）；1B 热借用 2/2 `success`（`43s`、`borrowed_existing` 未误停）；1C `-Suite social` `xhs` 31s `success` 且收尾自动停服归零，同时新定位 B 站延迟「打开推送通知」弹窗与抖音 `screen_capture` 二次包装引发 `Read-DispatchTraceTranscript` 误判（待下一小轮修任务卡与 `dispatch-brain.ps1`）。
-  2. **阶段 7B 已入库并验通 Activity 落地校验**：零发送探针实测微信落地 `com.tencent.mm.ui.mvvm.MvvmContactListUI` 并填入 `apps.json` `share_landing_activities`；重装 M0-4 复测精确返回 `verification_scope="activity"` / `landed_activity="com.tencent.mm.ui.mvvm.MvvmContactListUI"`，但因页面仅 OCR 暴露「文件传输助手」（`flags=""`）被站规通用 `flags` 含 `C` 约束拦停，待明确 `source="ocr"` 具名点击规则后补验 `ConfirmOverlay` 发图闭环。
+- **PA2553 阶段 7A/7B 实测闭环（2026-12-05，[12-05 验收记录](runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md)）**：
+  1. **阶段 7A 全线验通**：1A 冷态 `-Suite morning` 4/4 `success`（`76s`、`cold_started_and_stopped` → `(nothing)`）；1B 热借用 2/2 `success`（`43s`、`borrowed_existing` 未误停）；1C `xhs` 31s `success` 后，经 `Resolve-DispatchGatewayResult`（修复 Codex 0.171 双块二次包装解析并防数组绕过）及 `bili-readonly-browse.md` 延迟弹窗/超时交接默认拒绝收敛规则收口，Wave 3 复测 **`douyin`**（`21s` / `53,920` in_tok `success`）与 **`bili`**（`35s` / `140,100` in_tok `success`，实调关闭「暂不开启」并滚动汇总 5 条公开视频）全部通过，收尾自动停服归零。
+  2. **阶段 7B 全链验通（M0-4 现场人工确认发图闭环）**：零发送探针实测微信落地 `com.tencent.mm.ui.mvvm.MvvmContactListUI` 并填入 `apps.json` `share_landing_activities`；补充站规/M0-4 对 `source="ocr"` 目标按二次核验手势点选边界后，PA2553 Wave 3 `stage7b-m04-wechat-screenshot-r2-20261205` **1 轮 59s `success`**（`a-000034` Activity 级落地校验 → `a-000037` `ocr_reverify=exact_nav` 点选「文件传输助手」→ `a-000040 screen_capture` → `a-000041 ConfirmOverlay` 现场真人批准 `decided_via=overlay;context=rechecked` → `a-000042` 发送后核对进入会话），收尾停服与 5 项基线双读逐字复原。
 
 ### 已闭环基线与可选尾项
 
@@ -60,7 +60,7 @@
 - M1b 占位工具与通知只读通道：阶段 6B-3a 已在 PA2553 完成只读 `notifications_list`（`Level.R`）真机全矩阵验收闭环（[11-28 验收记录](runs/2026-11-28-PA2553-阶段6B-3a通知只读通道真机验收.md)），2026-11-29 已进一步纳入宏引擎并完成 `notifications_readonly_digest` 负例+正例真机转正（[11-29 验收记录](runs/2026-11-29-PA2553-阶段6B-3b与抖音只读扩展及日常编排验收.md)）；`notification_reply`、`ui_diff`、Shizuku 强停（`app_stop`）仍维持从 `tools/list` 下架未注册，按需实施与必验失败路径见 [能力现状](knowledge/android/m1b-capabilities.md)。
 - 语义意图生产接线：阶段 6B-1 已完成生产接线并经 PA2553 真机验收闭环（[语义意图 spec §5](specs/2026-08-02-语义意图审批-design.md#5-落地切分与进度) · [11-27 验收记录](runs/2026-11-27-PA2553-阶段6B-1语义意图审批真机验收.md)）。
 - 分享落地 activity 白名单：必须来自真机观测，没有观测就保持空（已于 2026-12-05 在 PA2553 实测入库微信 `com.tencent.mm.ui.mvvm.MvvmContactListUI`）。
-- 微信相关任务（M0-2/M0-4 发消息、发图）：PA2553 横屏 M0-2 文本备稿与 `ConfirmOverlay` 发送投递已实机验通（[实测闭环](knowledge/apps/wechat.md#pa2553-起点-3-桌面就位确认卡发送投递与起点-2-根因定位)）；M0-4 跨应用发图已完成 `finishShareResult`、`apps.json` `share_landing_activities` 实测入库与 Activity 级落地复核（`MvvmContactListUI`），当前待补充站规 OCR 具名点击边界后复测 `ConfirmOverlay` 发图闭环；标准竖屏 P0 仍按需后置（[标准入口](runbooks/P0-safety-hard-gate-smoke.md#2-标准入口) · [平板知识](knowledge/android/tablet.md) · [微信知识](knowledge/apps/wechat.md)），不恢复已删除的研究栈。
+- 微信相关任务（M0-2/M0-4 发消息、发图）：PA2553 横屏 M0-2 文本备稿与 `ConfirmOverlay` 发送投递已实机验通（[实测闭环](knowledge/apps/wechat.md#pa2553-起点-3-桌面就位确认卡发送投递与起点-2-根因定位)）；PA2553 跨应用 M0-4 截图分享（`finishShareResult`、`MvvmContactListUI` Activity 落地复核、OCR 点选「文件传输助手」→ `ConfirmOverlay` 现场真人确认发图与发送后核对）已于 2026-12-05 实机全链验通；标准竖屏 P0 仍按需后置（[标准入口](runbooks/P0-safety-hard-gate-smoke.md#2-标准入口) · [平板知识](knowledge/android/tablet.md) · [微信知识](knowledge/apps/wechat.md)），不恢复已删除的研究栈。
 - 语音/分享入口按需再做；M3 后续宏扩展与排查见 [阶段 4 主线](#1-下一轮任务安排)。
 
 ## 3. 有效决定
