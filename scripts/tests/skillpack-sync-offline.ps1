@@ -255,6 +255,23 @@ function Assert-MacroAssetsSync {
                 Assert-True ($tool -notin @('ui_action', 'type_text', 'press_key', 'open_uri')) `
                     "宏 $id 严禁包含点击/输入/发送或跳转工具：$tool"
             }
+            $optionalProp = $step.PSObject.Properties['optional']
+            if ($null -ne $optionalProp -and [bool]$optionalProp.Value) {
+                $captureFinalProp = $step.PSObject.Properties['capture_as_final_snapshot']
+                $isCaptureFinal = ($null -ne $captureFinalProp -and [bool]$captureFinalProp.Value)
+                Assert-True (-not $isCaptureFinal) "宏 $id 步骤 $($step.id) 不得同时启用 optional 与 capture_as_final_snapshot"
+                if ($tool -ceq 'ui_find') {
+                }
+                elseif ($tool -ceq 'wait_for') {
+                    $condProp = if ($null -ne $step.args) { $step.args.PSObject.Properties['condition'] } else { $null }
+                    $cond = if ($null -ne $condProp -and $null -ne $condProp.Value) { ([string]$condProp.Value).Trim() } else { '' }
+                    Assert-True ($cond -cin @('idle', 'text_appears')) `
+                        "宏 $id 步骤 $($step.id) wait_for 仅 idle/text_appears 允许 optional=true，实际 condition=$cond"
+                }
+                else {
+                    throw "宏 $id 步骤 $($step.id) 工具 $tool 不允许 optional=true"
+                }
+            }
         }
     }
 }
@@ -289,7 +306,7 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'wechat_readonly_prepare.json'       = '2026-11-25'
         'jd_readonly_prepare.json'           = ''
         'bili_readonly_prepare.json'         = '2026-11-25'
-        'bili_readonly_feed_prepare.json'    = '2026-11-26'
+        'bili_readonly_feed_prepare.json'    = ''
         'taobao_orders_prepare.json'         = '2026-11-26'
         'settings_state_readonly_check.json' = '2026-11-27'
         'gallery_readonly_prepare.json'      = '2026-11-27'
@@ -493,6 +510,76 @@ Test-Case 'negative_selftest_rejects_unverified_promotion_duplicates_and_manifes
         Assert-Throws {
             Assert-MacroAssetsSync -AppsJson $appsJson -SafetyJson $safetyJson -MacroDir $badMacroRoot
         } 'skip_if_ref_missing'
+
+        @'
+{
+  "id": "bad_optional_wait_fg",
+  "version": 1,
+  "app": "哔哩哔哩",
+  "expect_package": "tv.danmaku.bili",
+  "description": "invalid optional wait_for app_foreground",
+  "readonly": true,
+  "verified": "",
+  "params": {},
+  "steps": [{"id": "s1", "tool": "wait_for", "args": {"condition": "app_foreground", "package": "tv.danmaku.bili", "timeout_ms": 5000}, "optional": true}]
+}
+'@ | Set-Content -LiteralPath (Join-Path $badMacroRoot 'bad.json') -Encoding utf8
+        Assert-Throws {
+            Assert-MacroAssetsSync -AppsJson $appsJson -SafetyJson $safetyJson -MacroDir $badMacroRoot
+        } 'idle/text_appears 允许 optional=true'
+
+        @'
+{
+  "id": "bad_optional_ui_action",
+  "version": 1,
+  "app": "淘宝",
+  "expect_package": "com.taobao.taobao",
+  "description": "invalid optional ui_action",
+  "readonly": true,
+  "verified": "",
+  "params": {},
+  "steps": [{"id": "s1", "tool": "ui_action", "args": {"ref": "e1", "action": "click"}, "optional": true}]
+}
+'@ | Set-Content -LiteralPath (Join-Path $badMacroRoot 'bad.json') -Encoding utf8
+        Assert-Throws {
+            Assert-MacroAssetsSync -AppsJson $appsJson -SafetyJson $safetyJson -MacroDir $badMacroRoot
+        } '不允许 optional=true'
+
+        @'
+{
+  "id": "bad_optional_capture_final",
+  "version": 1,
+  "app": "淘宝",
+  "expect_package": "com.taobao.taobao",
+  "description": "invalid optional with capture_as_final_snapshot",
+  "readonly": true,
+  "verified": "",
+  "params": {},
+  "steps": [{"id": "s1", "tool": "ui_find", "args": {"text": "首页"}, "optional": true, "capture_as_final_snapshot": true}]
+}
+'@ | Set-Content -LiteralPath (Join-Path $badMacroRoot 'bad.json') -Encoding utf8
+        Assert-Throws {
+            Assert-MacroAssetsSync -AppsJson $appsJson -SafetyJson $safetyJson -MacroDir $badMacroRoot
+        } 'capture_as_final_snapshot'
+
+        @'
+{
+  "id": "good_optional_whitelist",
+  "version": 2,
+  "app": "哔哩哔哩",
+  "expect_package": "tv.danmaku.bili",
+  "description": "valid optional whitelist",
+  "readonly": true,
+  "verified": "",
+  "params": {},
+  "steps": [
+    {"id": "s1", "tool": "wait_for", "args": {"condition": "idle", "quiet_ms": 600, "timeout_ms": 3000}, "optional": true},
+    {"id": "s2", "tool": "wait_for", "args": {"condition": "text_appears", "text": "暂不开启", "timeout_ms": 1500}, "optional": true},
+    {"id": "s3", "tool": "ui_find", "args": {"text": "暂不开启", "role": "button", "scroll_search": false}, "optional": true, "save_ref": "dismiss_push"}
+  ]
+}
+'@ | Set-Content -LiteralPath (Join-Path $badMacroRoot 'bad.json') -Encoding utf8
+        Assert-MacroAssetsSync -AppsJson $appsJson -SafetyJson $safetyJson -MacroDir $badMacroRoot
     }
     finally {
         Remove-Item -LiteralPath $badMacroRoot -Recurse -Force -ErrorAction SilentlyContinue
