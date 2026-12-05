@@ -349,7 +349,11 @@ internal fun finishShareResult(
     }
     val normalizedPkg = actualPackage?.trim()?.takeIf { it.isNotEmpty() }
     val normalizedAct = actualActivity?.trim()?.takeIf { it.isNotEmpty() }
-    if (outcome.verifyFailed) {
+    val driftedAfterLanding = channel != ShareChannel.CHOOSER &&
+        foregroundVerified == true &&
+        normalizedPkg != null &&
+        normalizedPkg != outcome.target
+    if (outcome.verifyFailed || driftedAfterLanding) {
         val expectedDesc = if (acceptableActivities.isEmpty()) {
             outcome.target
         } else {
@@ -364,7 +368,7 @@ internal fun finishShareResult(
         val message = "分享已发出但 ${VERIFY_TIMEOUT_MS}ms 内前台不是 $expectedDesc$actualSuffix" +
             "（${outcome.channel.wireName} 通道；OriginOS 深链假成功模式）"
         val fallback = if (normalizedPkg == "com.vivo.appfilter") {
-            "前台停在系统拦截弹窗（com.vivo.appfilter），立即停下交现场用户处理弹窗；或 app_launch(${outcome.target}) 后按技能包页面地图走 UI 导航"
+            "前台停在系统拦截弹窗（com.vivo.appfilter），立即停下交现场用户处理弹窗，严禁绕过或重试"
         } else {
             "app_launch(${outcome.target}) 后按技能包页面地图走 UI 导航"
         }

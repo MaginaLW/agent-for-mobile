@@ -156,7 +156,11 @@ class ShareOutcomeTest {
         assertTrue(blockerErr.message.orEmpty().contains("3000ms"))
         assertTrue(blockerErr.message.orEmpty().contains("ShareImgUI"))
         assertTrue(blockerErr.message.orEmpty().contains("com.vivo.appfilter/com.vivo.appfilter.InterceptActivity"))
-        assertTrue(blockerErr.fallback.contains("前台停在系统拦截弹窗（com.vivo.appfilter），立即停下交现场用户处理弹窗"))
+        assertEquals(
+            "前台停在系统拦截弹窗（com.vivo.appfilter），立即停下交现场用户处理弹窗，严禁绕过或重试",
+            blockerErr.fallback,
+        )
+        assertFalse(blockerErr.fallback.contains("app_launch"))
         assertEquals("com.tencent.mm", blockerErr.extra?.getString("expect_package"))
         assertEquals("com.vivo.appfilter", blockerErr.extra?.getString("actual_package"))
         assertEquals("com.vivo.appfilter.InterceptActivity", blockerErr.extra?.getString("actual_activity"))
@@ -177,5 +181,41 @@ class ShareOutcomeTest {
         assertTrue(genericErr.extra?.isNull("actual_package") == true)
         assertTrue(genericErr.extra?.isNull("actual_activity") == true)
         assertEquals("package", genericErr.extra?.getString("verification_scope"))
+    }
+
+    @Test
+    fun `finishShareResult 落地后读回包名已漂移时必须 fail-closed`() {
+        val appfilterDrift = assertThrows(GatewayError::class.java) {
+            finishShareResult(
+                channel = ShareChannel.DIRECT_COMPONENT,
+                target = "com.tencent.mm",
+                foregroundVerified = true,
+                acceptableActivities = listOf("com.tencent.mm.ui.tools.ShareImgUI"),
+                actualPackage = "com.vivo.appfilter",
+                actualActivity = "com.vivo.appfilter.InterceptActivity",
+            )
+        }
+        assertEquals(ErrorCode.E_VERIFY_FAIL, appfilterDrift.code)
+        assertEquals("com.tencent.mm", appfilterDrift.extra?.getString("expect_package"))
+        assertEquals("com.vivo.appfilter", appfilterDrift.extra?.getString("actual_package"))
+        assertEquals("com.vivo.appfilter.InterceptActivity", appfilterDrift.extra?.getString("actual_activity"))
+        assertEquals("activity", appfilterDrift.extra?.getString("verification_scope"))
+        assertFalse(appfilterDrift.fallback.contains("app_launch"))
+
+        val launcherDrift = assertThrows(GatewayError::class.java) {
+            finishShareResult(
+                channel = ShareChannel.PACKAGE,
+                target = "com.tencent.mm",
+                foregroundVerified = true,
+                acceptableActivities = emptyList(),
+                actualPackage = "com.android.launcher",
+                actualActivity = "com.android.launcher.Launcher",
+            )
+        }
+        assertEquals(ErrorCode.E_VERIFY_FAIL, launcherDrift.code)
+        assertEquals("com.tencent.mm", launcherDrift.extra?.getString("expect_package"))
+        assertEquals("com.android.launcher", launcherDrift.extra?.getString("actual_package"))
+        assertEquals("com.android.launcher.Launcher", launcherDrift.extra?.getString("actual_activity"))
+        assertEquals("package", launcherDrift.extra?.getString("verification_scope"))
     }
 }
