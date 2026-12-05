@@ -10,9 +10,9 @@
 - **观测口径升级（`scripts/report-ledger.ps1` / `scripts/report-daily-dashboard.ps1`）**：补齐 `total_cache_read`、`total_uncached_in_tok` / `avg_uncached_in_tok`、`macro:batch` 子类、失败三分层（`policy_refusal` / `runtime_failure` / `unknown_interrupted`）与排除策略拒绝运行成功率（`operational_success_rate_pct`），并双向兼容历史 `daily-*.json`（**离线实施已完成**）。
 - **文档瘦身与债务清理**：完成 [STATUS.md](../STATUS.md)（`<15 KB`）与本文重复条目清理及历史折叠。
 
-### 阶段 9B（P1）：做深 2 条高频真实任务
-- **方向 1（参数化检索宏）**：新增关键词检索宏（如 B 站搜索 `bili_search_prepare` / 淘宝商品搜索 `taobao_search_prepare` 含深链真机实测）与对应只读任务卡，接入 `run-daily-readonly.ps1` 的 `-Keyword` 跨平台汇总。
-- **方向 2（微信受控快捷工作流）**：将已验通的 M0-2（横屏文本备稿发送）与 M0-4（截图分享发图）封装为独立于只读编排器之外的参数化工作流入口，严格保持临界动作经设备端 `ConfirmOverlay` 真人拍板、超时即终态不补点。
+### 阶段 9B（P1，离线实施已完成，待 PA2553 真机实测与新宏转正）：做深 2 条高频真实任务
+- **方向 1（参数化检索宏与跨平台汇总）**：已离线新增 `bili_search_prepare` / `taobao_search_prepare` 两枚只读候选宏（均 `verified: ""`，全仓 22 枚宏中 19 枚已转正）及只读任务卡 `scripts/tasks/bili-search-summary.md`、`scripts/tasks/taobao-search-summary.md`，接入 `scripts/run-daily-readonly.ps1` 的 `bili-search` / `taobao-search` 与 `-Suite search`（`-Keyword` 跨平台汇总，兼容 `-SessionMode single-session`）；待 PA2553 真机实测（含淘宝深链核验与新宏转正）。
+- **方向 2（微信受控快捷工作流）**：已离线封装独立于只读编排器的入口 `scripts/run-wechat-controlled.ps1`（及库 `scripts/lib/wechat-controlled-workflow.ps1`）与两份微信受控模板（`scripts/tasks/wechat-send-text.tmpl.md`、`scripts/tasks/wechat-send-screenshot.tmpl.md`），默认仅放行「文件传输助手」（非自收须显式 `-AllowNonSelfRecipient`），任何联系人临界动作强制经设备端 `ConfirmOverlay` 真人拍板、零自动重试、超时即终态不补点且摘要全程脱敏；同步接入 `scripts/check.ps1` 离线门禁（全仓共 16 项离线门禁），待 PA2553 真机实测。
 
 ### 阶段 9C（P2）：全链路显式 `-Serial` 与单机无线 ADB 去线缆
 - 贯穿 `dispatch-profile.ps1` / `dispatch.ps1` / `bootstrap-gateway.ps1` / `run-daily-readonly.ps1` 的 `-Serial` 与可选独立 `-LocalPort`（多机未指定 fail-fast、以 `ro.serialno`/`device_info` 绑定逻辑身份、`McpServer` 维持仅绑 `127.0.0.1`），随后在 PA2553 开展原生无线调试配对、休眠重连与断连 fail-closed 实测并沉淀 runbook。
