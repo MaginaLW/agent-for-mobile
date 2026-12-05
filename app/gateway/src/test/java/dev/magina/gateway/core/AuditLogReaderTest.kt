@@ -133,6 +133,40 @@ class AuditLogReaderTest {
                 listOf("a-000004", "a-000003"),
                 AuditLogReader.readDay(dir, filter = AuditFilter.ALL, limit = 2).records.map { it.id },
             )
+            assertEquals(0, summary.macroExecCount)
+            assertEquals("E_BLOCKED", summary.topFailureCode)
+        }
+    }
+
+    @Test
+    fun `readDay aggregates macroExecCount and topFailureCode with lexicographical tie-breaker`() {
+        withTempDir { dir ->
+            val file = File(dir, "20261205.jsonl")
+            val lines = listOf(
+                buildAuditLine("2026-12-05T08:00:01.000", "a-1", "skill_macro_exec", JSONObject(), "OK", "macro", 120, "").toString(),
+                buildAuditLine("2026-12-05T08:00:02.000", "a-2", "ui_find", JSONObject(), "E_TIMEOUT", "a11y", 500, "origin=macro").toString(),
+                buildAuditLine("2026-12-05T08:00:03.000", "a-3", "skill_macro_exec", JSONObject(), "E_TIMEOUT", "macro", 620, "").toString(),
+                buildAuditLine("2026-12-05T08:00:04.000", "a-4", "ui_action", JSONObject(), "E_BLOCKED", "safety", 10, "").toString(),
+                buildAuditLine("2026-12-05T08:00:05.000", "a-5", "ui_action", JSONObject(), "E_BLOCKED", "safety", 10, "").toString(),
+            )
+            file.writeText(lines.joinToString("\n") + "\n")
+
+            val summary = AuditLogReader.readDay(dir).summary!!
+            assertEquals(5, summary.totalCount)
+            assertEquals(1, summary.okCount)
+            assertEquals(4, summary.failureCount)
+            assertEquals(2, summary.macroExecCount)
+            assertEquals(1, summary.macroCount)
+            // E_BLOCKED 与 E_TIMEOUT 均为 2 次，按字典序取首项 E_BLOCKED
+            assertEquals("E_BLOCKED", summary.topFailureCode)
+
+            val okOnlyFile = File(dir, "20261204.jsonl")
+            okOnlyFile.writeText(
+                buildAuditLine("2026-12-04T08:00:01.000", "a-6", "skill_macro_exec", JSONObject(), "OK", "macro", 90, "").toString() + "\n",
+            )
+            val okSummary = AuditLogReader.readDay(dir, requestedDay = "20261204").summary!!
+            assertEquals(1, okSummary.macroExecCount)
+            assertNull(okSummary.topFailureCode)
         }
     }
 

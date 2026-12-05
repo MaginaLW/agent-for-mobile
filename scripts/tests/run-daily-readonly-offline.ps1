@@ -848,6 +848,133 @@ exit 0
         Assert-True (-not (Test-Path -LiteralPath $dryLock)) 'DryRun 不得创建批锁文件'
         Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) 'DryRun 不得调用 bootstrap'
         Assert-True (-not (Test-Path -LiteralPath $summaryDryOnly)) 'DryRun 不得写入简报目录'
+
+        # -DryRun -JsonSummary 同样零写入
+        $summaryDryJson = Join-Path $scratch 'summary-dryrun-json'
+        $runDryJson = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('settings', 'weather') `
+            -DryRun `
+            -JsonSummary `
+            -BatchLockPath $dryLock `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryDryJson
+        Assert-True $runDryJson.Ok '-DryRun -JsonSummary 应成功'
+        Assert-True ($runDryJson.JsonSummaryFileName -match '^daily-\d{8}-\d{6}-settings-weather\.json$') "DryRun JsonSummaryFileName 不符：$($runDryJson.JsonSummaryFileName)"
+        Assert-True ($runDryJson.JsonSummaryPath -ceq '') 'DryRun JsonSummaryPath 必须为空'
+        Assert-True (-not (Test-Path -LiteralPath $summaryDryJson)) '-DryRun -JsonSummary 不得写入磁盘目录'
+    }
+
+    Test-Case 'json_summary_writes_desensitized_utf8_no_bom_and_conserves_totals' {
+        Reset-MockState -Scenario 'morning_sensitive' -BootCold $true -InitialSvcState 'absent'
+        $summaryJsonDir = Join-Path $scratch 'summary-json-morning'
+        $cliOut = & $pwshPath -NoProfile -File $scriptPath `
+            -Suite 'morning' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryJsonDir 2>&1
+        Assert-True ($LASTEXITCODE -eq 0) "-JsonSummary morning CLI 应成功退出，exit=$LASTEXITCODE；输出：$($cliOut | Out-String)"
+        Assert-True (($cliOut | Out-String).Contains('JSON 简报已写入：', [StringComparison]::Ordinal)) 'CLI 应提示 JSON 简报已写入'
+
+        $jsonFiles = @(Get-ChildItem -LiteralPath $summaryJsonDir -Filter 'daily-*-morning.json' -File)
+        Assert-True ($jsonFiles.Count -eq 1) "应写入 1 份 daily-*-morning.json，实际 $($jsonFiles.Count)"
+        $rawBytes = [IO.File]::ReadAllBytes($jsonFiles[0].FullName)
+        Assert-True ($rawBytes.Length -ge 3 -and -not ($rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF)) 'JSON 简报必须为 UTF-8 无 BOM'
+
+        $jsonText = [Text.UTF8Encoding]::new($false, $true).GetString($rawBytes)
+        $fakeHex = ('a1b2c3d4' * 4)
+        Assert-True (-not $jsonText.Contains($fakeHex, [StringComparison]::Ordinal)) 'JSON 简报不得泄露 32 位裸 hex token'
+        Assert-True (-not $jsonText.Contains('secretToken998877', [StringComparison]::Ordinal)) 'JSON 简报不得泄露 Bearer 凭据'
+        Assert-True (-not $jsonText.Contains('X:\MockUser', [StringComparison]::Ordinal)) 'JSON 简报不得泄露本机绝对路径'
+        Assert-True (-not $jsonText.Contains('13800138000', [StringComparison]::Ordinal)) 'JSON 简报不得泄露明文手机号'
+        Assert-True (-not $jsonText.Contains('654321', [StringComparison]::Ordinal)) 'JSON 简报不得泄露明文验证码'
+
+        $parsed = $jsonText | ConvertFrom-Json -Depth 8
+        Assert-True ($parsed.schema_version -eq 1) "schema_version 应为 1，实际 $($parsed.schema_version)"
+        Assert-True ($parsed.ok -eq $true) 'morning 全部成功时 ok 应为 true'
+        Assert-True ($parsed.gateway_lifecycle -ceq 'cold_started_and_stopped') "gateway_lifecycle 不符：$($parsed.gateway_lifecycle)"
+        Assert-True ($parsed.totals.planned -eq 4 -and $parsed.totals.executed -eq 4 -and $parsed.totals.success -eq 4 -and $parsed.totals.fail -eq 0 -and $parsed.totals.paused -eq 0 -and $parsed.totals.skipped -eq 0 -and $parsed.totals.not_executed -eq 0) 'morning totals 计数不符'
+        Assert-True ($parsed.totals.total_in_tok -eq 160000 -and $parsed.totals.total_out_tok -eq 800) 'morning totals token 汇总不符'
+        Assert-True ($parsed.items.Count -eq 4) 'morning items 应有 4 项'
+        $expectedItemKeys = @('index', 'key', 'name', 'slug', 'result', 'fail_reason', 'dur_s', 'turns', 'in_tok', 'out_tok', 'cache_read', 'returned_home', 'exit_code', 'note')
+        foreach ($it in $parsed.items) {
+            $propNames = @($it.PSObject.Properties.Name)
+            Assert-True ($null -eq $it.PSObject.Properties['observation']) 'JSON items 不得包含 observation 正文'
+            Assert-True ($null -eq $it.PSObject.Properties['trace_file']) 'JSON items 不得包含 trace_file'
+            foreach ($reqProp in $expectedItemKeys) {
+                Assert-True ($reqProp -in $propNames) "JSON item 缺少字段：$reqProp"
+            }
+            Assert-True ($it.note.Contains('<redacted-hex>', [StringComparison]::Ordinal)) 'JSON item.note 应保留脱敏占位符'
+        }
+
+        # 短路失败（ok=false）与 totals 守恒 + 返回对象字段核验
+        Reset-MockState -Scenario 'safety_denied_filemanager'
+        $summaryShortJson = Join-Path $scratch 'summary-json-shortcircuit'
+        $runShort = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('weather', 'filemanager', 'notes') `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryShortJson
+        Assert-True (-not $runShort.Ok) '安全短路批次 Ok 应为 false'
+        Assert-True ($runShort.JsonSummaryFileName -ceq "daily-$($runShort.RunStamp)-$($runShort.Tag).json") 'JsonSummaryFileName 不符'
+        Assert-True ((Test-Path -LiteralPath $runShort.JsonSummaryPath -PathType Leaf)) 'JsonSummaryPath 文件应存在'
+        $shortParsed = Get-Content -LiteralPath $runShort.JsonSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 8
+        Assert-True ($shortParsed.ok -eq $false) '安全短路 JSON ok 应为 false'
+        Assert-True ($shortParsed.short_circuit_reason -ceq 'safety-short-circuit:filemanager(safety-denied)') "short_circuit_reason 不符：$($shortParsed.short_circuit_reason)"
+        $t = $shortParsed.totals
+        Assert-True ($t.planned -eq 3 -and $t.executed -eq 2 -and $t.success -eq 1 -and $t.fail -eq 1 -and $t.paused -eq 0 -and $t.skipped -eq 1 -and $t.not_executed -eq 0) '安全短路 totals 守恒不符'
+        Assert-True ($t.planned -eq ($t.executed + $t.skipped + $t.not_executed)) 'totals planned 守恒公式不成立'
+        Assert-True ($t.executed -eq ($t.success + $t.fail + $t.paused)) 'totals executed 守恒公式不成立'
+
+        # 预热失败（not_executed）+ 锁冲突不写 JSON
+        Reset-MockState -Scenario 'all_success' -BootFail $true
+        $summaryBootJson = Join-Path $scratch 'summary-json-bootfail'
+        $runBootJson = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('settings', 'weather', 'calendar') `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryBootJson
+        Assert-True (-not $runBootJson.Ok) '预热失败 Ok 应为 false'
+        $bootParsed = Get-Content -LiteralPath $runBootJson.JsonSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 8
+        Assert-True ($bootParsed.ok -eq $false) '预热失败 JSON ok 应为 false'
+        Assert-True ($bootParsed.totals.planned -eq 3 -and $bootParsed.totals.executed -eq 0 -and $bootParsed.totals.not_executed -eq 3 -and $bootParsed.totals.fail -eq 0) '预热失败 totals 统计不符'
+
+        Reset-MockState -Scenario 'all_success'
+        $jsonLock = Join-Path $scratch 'json-contention.lock'
+        $summaryLockJson = Join-Path $scratch 'summary-json-lockfail'
+        $lockHolder = [IO.File]::Open($jsonLock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try {
+            Assert-Throws {
+                Invoke-DailyReadonlyOrchestration `
+                    -RepoRoot $repoRoot `
+                    -Tasks @('settings') `
+                    -JsonSummary `
+                    -BatchLockPath $jsonLock `
+                    -AdbCommand $mockAdb `
+                    -DispatchScriptPath $mockDispatch `
+                    -BootstrapScriptPath $mockBootstrap `
+                    -LedgerPath $ledgerFile `
+                    -SummaryDir $summaryLockJson
+            } '已有另一个日常只读编排批次正在运行'
+            Assert-True (-not (Test-Path -LiteralPath $summaryLockJson)) '锁冲突不得写出任何 md/json 简报'
+        }
+        finally {
+            $lockHolder.Dispose()
+        }
     }
 
     Write-Host "run daily readonly offline: $passed passed, 0 failed"

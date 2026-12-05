@@ -69,6 +69,7 @@ class MainActivity : Activity() {
     private lateinit var skillPackView: TextView
 
     private lateinit var auditDayButton: Button
+    private lateinit var auditStatusStripView: TextView
     private lateinit var auditContentView: TextView
     private val auditFilterButtons = LinkedHashMap<AuditFilter, Button>()
 
@@ -238,6 +239,22 @@ class MainActivity : Activity() {
 
     private fun buildAuditTab(): LinearLayout {
         val container = cardContainer()
+        auditStatusStripView = TextView(this).apply {
+            text = "当日暂无审计记录"
+            textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0F172A"))
+            background = cardBackground("#E0F2FE")
+            setPadding(24, 18, 24, 18)
+        }
+        container.addView(
+            auditStatusStripView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { setMargins(0, 0, 0, 12) },
+        )
+
         val filterRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, 8)
@@ -419,12 +436,17 @@ class MainActivity : Activity() {
             val rendered = GatewayDashboardModel.formatAuditPage(page, filter)
             runOnUiThread {
                 if (isFinishing || isDestroyed || gen != auditGeneration) return@runOnUiThread
-                availableAuditDays = page.availableDays
-                selectedAuditDay = page.dayKey
-                auditDayButton.text = if (page.dayKey != null) "日期：${page.dayKey}" else "切换日期"
-                auditContentView.text = rendered
+                renderAuditPage(page, rendered)
             }
         }
+    }
+
+    private fun renderAuditPage(page: AuditPage, rendered: String) {
+        availableAuditDays = page.availableDays
+        selectedAuditDay = page.dayKey
+        auditDayButton.text = if (page.dayKey != null) "日期：${page.dayKey}" else "切换日期"
+        auditStatusStripView.text = GatewayDashboardModel.formatAuditStatusStrip(page)
+        auditContentView.text = rendered
     }
 
     private fun collectPermissions(batteryIgnored: Boolean): List<PermissionCheckItem> {
