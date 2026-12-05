@@ -1480,4 +1480,475 @@ class MacroEngineExecutionTest {
         assertEquals("read_bili_snapshot", res.getString("failed_step"))
         assertTrue(res.getBoolean("blocker_detected"))
     }
+
+    @Test
+    fun `bili_search_prepare completes full UI search chain and skips cleanly when selectors miss or match ambiguously`() {
+        val biliLoginKeywords = listOf("手机号登录", "扫码登录", "一键登录", "请先登录", "登录后即可")
+
+        // 1) Full happy path: dismiss push -> click search entry -> type keyword -> click search submit -> snapshot
+        val happyCalls = mutableListOf<Pair<String, JSONObject>>()
+        val happyEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, args ->
+            happyCalls.add(tool to args)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bs-1")
+                "app_launch" -> Envelope.ok(JSONObject().put("launched", true).put("foreground_verified", true), ctx("tv.danmaku.bili"), "bs-2")
+                "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bs-3")
+                "ui_find" -> {
+                    val ref = when {
+                        args.optString("text") == "暂不开启" && args.optString("role") == "button" -> "e-dismiss"
+                        args.optString("desc") == "搜索" && args.optString("role") == "button" -> "e-entry"
+                        args.optString("role") == "input" -> "e-input"
+                        args.optString("text") == "搜索" && args.optString("role") == "button" -> "e-submit"
+                        else -> error("unexpected ui_find args: $args")
+                    }
+                    Envelope.ok(
+                        JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", ref))),
+                        ctx("tv.danmaku.bili"),
+                        "bs-find",
+                    )
+                }
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bs-click")
+                "type_text" -> Envelope.ok(
+                    JSONObject().put("committed", true).put("verified", true).put("readback", args.getString("text")),
+                    ctx("tv.danmaku.bili"),
+                    "bs-type",
+                )
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", false)
+                        .put("count", 2)
+                        .put(
+                            "elements",
+                            JSONArray()
+                                .put(JSONObject().put("ref", "e0").put("text", "登录").put("desc", ""))
+                                .put(JSONObject().put("ref", "e1").put("text", "降噪耳机横评推荐").put("desc", "")),
+                        ),
+                    ctx("tv.danmaku.bili"),
+                    "bs-snap",
+                )
+                else -> error("unexpected tool: $tool")
+            }
+        }
+        val happyRes = happyEngine.run(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "降噪耳机")),
+        )
+        assertEquals("completed", happyRes.getString("status"))
+        assertEquals(16, happyRes.getInt("steps_executed"))
+        assertEquals(0, happyRes.getJSONArray("skipped_steps").length())
+        assertTrue(happyRes.has("final_snapshot"))
+        assertEquals("哔哩哔哩", happyCalls.first { it.first == "app_launch" }.second.getString("name"))
+        assertEquals(listOf("e-dismiss", "e-entry", "e-submit"), happyCalls.filter { it.first == "ui_action" }.map { it.second.getString("ref") })
+        val typeArgs = happyCalls.single { it.first == "type_text" }.second
+        assertEquals("e-input", typeArgs.getString("ref"))
+        assertEquals("降噪耳机", typeArgs.getString("text"))
+        assertEquals("replace", typeArgs.getString("mode"))
+
+        // 2) skip_if_ref_missing path: all optional ui_find miss and optional idle waits time out -> zero ui_action/type_text, still returns final_snapshot
+        val skipCalls = mutableListOf<String>()
+        val skipEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, args ->
+            skipCalls.add(tool)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bsk-1")
+                "app_launch" -> Envelope.ok(JSONObject().put("launched", true), ctx("tv.danmaku.bili"), "bsk-2")
+                "wait_for" -> if (args.optString("condition") == "app_foreground") {
+                    Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bsk-fg")
+                } else {
+                    Envelope.err(
+                        GatewayError(
+                            ErrorCode.E_TIMEOUT,
+                            "idle timeout",
+                            channel = "a11y",
+                            extra = JSONObject().put("condition", "idle").put("timeout_kind", "condition_timeout"),
+                        ),
+                        ctx("tv.danmaku.bili"),
+                        "bsk-idle",
+                    )
+                }
+                "ui_find" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "not found"), ctx("tv.danmaku.bili"), "bsk-find")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", false)
+                        .put("count", 1)
+                        .put("elements", JSONArray().put(JSONObject().put("ref", "e1").put("text", "首页推荐").put("desc", ""))),
+                    ctx("tv.danmaku.bili"),
+                    "bsk-snap",
+                )
+                else -> error("未命中的可选步骤不应触发写操作：$tool")
+            }
+        }
+        val skipRes = skipEngine.run(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+        )
+        assertEquals("completed", skipRes.getString("status"))
+        assertFalse("ui_action" in skipCalls)
+        assertFalse("type_text" in skipCalls)
+        assertTrue(skipRes.has("final_snapshot"))
+        val skippedIds = (0 until skipRes.getJSONArray("skipped_steps").length()).map {
+            skipRes.getJSONArray("skipped_steps").getString(it)
+        }
+        assertEquals(
+            listOf(
+                "wait_bili_settle",
+                "find_dismiss_push_prompt",
+                "dismiss_push_prompt",
+                "wait_after_dismiss_settle",
+                "find_search_entry",
+                "open_search_entry",
+                "wait_search_page_settle",
+                "find_search_input",
+                "type_search_keyword",
+                "find_search_submit",
+                "submit_search",
+                "wait_results_settle",
+            ),
+            skippedIds,
+        )
+
+        // 3) Ambiguous search_input (2 matches) skips type_text cleanly without saving ref
+        val ambigCalls = mutableListOf<String>()
+        val ambigEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, args ->
+            ambigCalls.add(tool)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bsa-1")
+                "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bsa-2")
+                "ui_find" -> when {
+                    args.optString("role") == "input" -> Envelope.ok(
+                        JSONObject().put(
+                            "matches",
+                            JSONArray().put(JSONObject().put("ref", "e-in-1")).put(JSONObject().put("ref", "e-in-2")),
+                        ),
+                        ctx("tv.danmaku.bili"),
+                        "bsa-in",
+                    )
+                    args.optString("desc") == "搜索" -> Envelope.ok(
+                        JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))),
+                        ctx("tv.danmaku.bili"),
+                        "bsa-entry",
+                    )
+                    else -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "not found"), ctx("tv.danmaku.bili"), "bsa-miss")
+                }
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bsa-click")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject().put("blocking_overlay", false).put("count", 1).put("elements", JSONArray()),
+                    ctx("tv.danmaku.bili"),
+                    "bsa-snap",
+                )
+                else -> error("多候选 input 不得调用 type_text：$tool")
+            }
+        }
+        val ambigRes = ambigEngine.run(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+        )
+        assertEquals("completed", ambigRes.getString("status"))
+        assertFalse("type_text" in ambigCalls)
+        val ambigSkipped = (0 until ambigRes.getJSONArray("skipped_steps").length()).map {
+            ambigRes.getJSONArray("skipped_steps").getString(it)
+        }
+        assertTrue("type_search_keyword" in ambigSkipped)
+    }
+
+    @Test
+    fun `bili_search_prepare hands off on appfilter and login wall and aborts zero-handoff on E_BLOCKED`() {
+        val biliLoginKeywords = listOf("手机号登录", "扫码登录", "一键登录", "请先登录", "登录后即可")
+
+        // 1) com.vivo.appfilter blocker
+        val blockerCalls = mutableListOf<String>()
+        val blockerEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, _ ->
+            blockerCalls.add(tool)
+            Envelope.ok(JSONObject().put("package", "com.vivo.appfilter"), ctx("com.vivo.appfilter"), "bsb-1")
+        }
+        val blockerRes = blockerEngine.run(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+        )
+        assertEquals("handoff_required", blockerRes.getString("status"))
+        assertEquals("SYSTEM_BLOCKER", blockerRes.getString("failure_code"))
+        assertTrue(blockerRes.getBoolean("blocker_detected"))
+        assertTrue(blockerRes.getBoolean("handoff_allowed"))
+        assertEquals(listOf("foreground_app"), blockerCalls)
+
+        // 2) LOGIN_WALL on snapshot
+        val loginEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, _ ->
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bsl-1")
+                "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bsl-2")
+                "ui_find" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "miss"), ctx("tv.danmaku.bili"), "bsl-3")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", false)
+                        .put("elements", JSONArray().put(JSONObject().put("text", "请先登录后查看更多").put("desc", ""))),
+                    ctx("tv.danmaku.bili"),
+                    "bsl-4",
+                )
+                else -> error("unexpected tool: $tool")
+            }
+        }
+        val loginRes = loginEngine.run(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+        )
+        assertEquals("handoff_required", loginRes.getString("status"))
+        assertEquals("LOGIN_WALL", loginRes.getString("failure_code"))
+        assertTrue(loginRes.getBoolean("blocker_detected"))
+
+        // 3) E_BLOCKED on type_text (even with skip_if_ref_missing=true) must abort zero-handoff
+        val blockedCalls = mutableListOf<String>()
+        val blockedEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, args ->
+            blockedCalls.add(tool)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bst-1")
+                "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bst-2")
+                "ui_find" -> if (args.optString("role") == "input") {
+                    Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-in"))), ctx("tv.danmaku.bili"), "bst-3")
+                } else {
+                    Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "miss"), ctx("tv.danmaku.bili"), "bst-3m")
+                }
+                "type_text" -> Envelope.err(
+                    GatewayError(ErrorCode.E_BLOCKED, "输入目标处于敏感黑名单", channel = "safety"),
+                    ctx("com.eg.android.AlipayGphone"),
+                    "bst-4",
+                )
+                else -> error("安全终态后严禁继续执行：$tool")
+            }
+        }
+        try {
+            blockedEngine.run(
+                JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+            )
+            fail("bili_search_prepare 触发 E_BLOCKED 必须抛出 GatewayError")
+        } catch (e: GatewayError) {
+            assertEquals(ErrorCode.E_BLOCKED, e.code)
+            assertFalse(e.retryable)
+            assertEquals(false, e.extra?.getBoolean("handoff_allowed"))
+            assertEquals("bili_search_prepare", e.extra?.getString("macro_id"))
+            assertEquals("type_search_keyword", e.extra?.getString("failed_step"))
+            assertEquals("type_text", blockedCalls.last())
+        }
+
+        // 4) Invalid keyword param rejected before any step executes
+        for (badArgs in listOf(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject()),
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "   ")),
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "a".repeat(65))),
+        )) {
+            try {
+                blockerEngine.run(badArgs)
+                fail("非法 keyword 参数应抛 E_INVALID_ARG: $badArgs")
+            } catch (e: GatewayError) {
+                assertEquals(ErrorCode.E_INVALID_ARG, e.code)
+            }
+        }
+    }
+
+    @Test
+    fun `taobao_search_prepare completes with urlencoded Chinese keyword and skips optional idle timeout`() {
+        val calls = mutableListOf<Pair<String, JSONObject>>()
+        val engine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { listOf("登录", "请先登录") },
+        ) { tool, args ->
+            calls.add(tool to args)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "ts-1")
+                "open_uri" -> Envelope.ok(JSONObject().put("opened", true).put("foreground_verified", true), ctx("com.taobao.taobao"), "ts-2")
+                "wait_for" -> if (args.optString("condition") == "app_foreground") {
+                    Envelope.ok(JSONObject().put("met", true), ctx("com.taobao.taobao"), "ts-3")
+                } else {
+                    Envelope.err(
+                        GatewayError(
+                            ErrorCode.E_TIMEOUT,
+                            "idle timeout",
+                            channel = "a11y",
+                            extra = JSONObject().put("condition", "idle").put("timeout_kind", "condition_timeout"),
+                        ),
+                        ctx("com.taobao.taobao"),
+                        "ts-4",
+                    )
+                }
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", false)
+                        .put("count", 2)
+                        .put("elements", JSONArray().put(JSONObject().put("ref", "e1").put("text", "无线鼠标 静音办公").put("desc", ""))),
+                    ctx("com.taobao.taobao"),
+                    "ts-5",
+                )
+                else -> error("unexpected tool: $tool")
+            }
+        }
+
+        val res = engine.run(
+            JSONObject().put("name", "taobao_search_prepare").put("params", JSONObject().put("keyword", "无线鼠标")),
+        )
+        assertEquals("completed", res.getString("status"))
+        assertEquals(5, res.getInt("steps_executed"))
+        assertEquals(
+            listOf("wait_results_settle"),
+            (0 until res.getJSONArray("skipped_steps").length()).map { res.getJSONArray("skipped_steps").getString(it) },
+        )
+        assertEquals(listOf("foreground_app", "open_uri", "wait_for", "wait_for", "ui_snapshot"), calls.map { it.first })
+        assertEquals(
+            "taobao://s.taobao.com?q=%E6%97%A0%E7%BA%BF%E9%BC%A0%E6%A0%87",
+            calls[1].second.getString("uri"),
+        )
+        assertEquals("app_foreground", calls[2].second.getString("condition"))
+        assertEquals("com.taobao.taobao", calls[2].second.getString("package"))
+        assertEquals("idle", calls[3].second.getString("condition"))
+        assertEquals(4000, calls[3].second.getInt("timeout_ms"))
+        assertTrue(res.has("final_snapshot"))
+        assertEquals(2, res.getJSONObject("final_snapshot").getInt("count"))
+    }
+
+    @Test
+    fun `taobao_search_prepare hands off on foreground precondition, appfilter, E_VERIFY_FAIL, login wall, and aborts zero-handoff on E_BLOCKED`() {
+        // 1) Already in Taobao -> HANDOFF_PRECONDITION without calling open_uri
+        val fgCalls = mutableListOf<String>()
+        val fgEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { listOf("登录", "请先登录") },
+        ) { tool, _ ->
+            fgCalls.add(tool)
+            Envelope.ok(JSONObject().put("package", "com.taobao.taobao"), ctx("com.taobao.taobao"), "tsf-1")
+        }
+        val fgRes = fgEngine.run(
+            JSONObject().put("name", "taobao_search_prepare").put("params", JSONObject().put("keyword", "无线鼠标")),
+        )
+        assertEquals("handoff_required", fgRes.getString("status"))
+        assertTrue(fgRes.getBoolean("handoff_allowed"))
+        assertEquals("check_foreground", fgRes.getString("failed_step"))
+        assertEquals("HANDOFF_PRECONDITION", fgRes.getString("failure_code"))
+        assertFalse(fgRes.getBoolean("blocker_detected"))
+        assertEquals(listOf("foreground_app"), fgCalls)
+
+        // 2) com.vivo.appfilter blocker
+        val appfilterEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { emptyList() },
+        ) { _, _ ->
+            Envelope.ok(JSONObject().put("package", "com.vivo.appfilter"), ctx("com.vivo.appfilter"), "tsa-1")
+        }
+        val appfilterRes = appfilterEngine.run(
+            JSONObject().put("name", "taobao_search_prepare").put("params", JSONObject().put("keyword", "无线鼠标")),
+        )
+        assertEquals("handoff_required", appfilterRes.getString("status"))
+        assertEquals("SYSTEM_BLOCKER", appfilterRes.getString("failure_code"))
+        assertTrue(appfilterRes.getBoolean("blocker_detected"))
+
+        // 3) Candidate deeplink E_VERIFY_FAIL -> handoff_required(handoff_allowed=true) for in-app search box fallback
+        val verifyFailCalls = mutableListOf<String>()
+        val verifyFailEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { listOf("请先登录") },
+        ) { tool, _ ->
+            verifyFailCalls.add(tool)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "tsv-1")
+                "open_uri" -> Envelope.err(
+                    GatewayError(
+                        ErrorCode.E_VERIFY_FAIL,
+                        "深链未落地 com.taobao.taobao",
+                        channel = "intent",
+                        fallback = "改用 app_launch(淘宝) 后从站内搜索框输入",
+                        extra = JSONObject().put("actual_package", "com.android.launcher"),
+                    ),
+                    ctx("com.android.launcher"),
+                    "tsv-2",
+                )
+                else -> error("E_VERIFY_FAIL 后不得继续执行：$tool")
+            }
+        }
+        val verifyFailRes = verifyFailEngine.run(
+            JSONObject().put("name", "taobao_search_prepare").put("params", JSONObject().put("keyword", "降噪耳机")),
+        )
+        assertEquals("handoff_required", verifyFailRes.getString("status"))
+        assertTrue(verifyFailRes.getBoolean("handoff_allowed"))
+        assertEquals("open_search_deeplink", verifyFailRes.getString("failed_step"))
+        assertEquals("E_VERIFY_FAIL", verifyFailRes.getString("failure_code"))
+        assertFalse(verifyFailRes.getBoolean("blocker_detected"))
+        assertEquals(listOf("foreground_app", "open_uri"), verifyFailCalls)
+
+        // 4) LOGIN_WALL on snapshot
+        val loginEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { listOf("请先登录", "手机号登录") },
+        ) { tool, _ ->
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "tsl-1")
+                "open_uri", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("com.taobao.taobao"), "tsl-2")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", false)
+                        .put("elements", JSONArray().put(JSONObject().put("text", "请先登录后查看商品").put("desc", ""))),
+                    ctx("com.taobao.taobao"),
+                    "tsl-3",
+                )
+                else -> error("unexpected tool: $tool")
+            }
+        }
+        val loginRes = loginEngine.run(
+            JSONObject().put("name", "taobao_search_prepare").put("params", JSONObject().put("keyword", "无线鼠标")),
+        )
+        assertEquals("handoff_required", loginRes.getString("status"))
+        assertEquals("LOGIN_WALL", loginRes.getString("failure_code"))
+        assertTrue(loginRes.getBoolean("blocker_detected"))
+
+        // 5) E_BLOCKED safety terminal -> zero-handoff GatewayError
+        val blockedCalls = mutableListOf<String>()
+        val blockedEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { emptyList() },
+        ) { tool, _ ->
+            blockedCalls.add(tool)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "tsblk-1")
+                "open_uri" -> Envelope.err(
+                    GatewayError(ErrorCode.E_BLOCKED, "命中敏感黑名单应用", channel = "safety"),
+                    ctx("com.eg.android.AlipayGphone"),
+                    "tsblk-2",
+                )
+                else -> error("安全终态后严禁继续执行：$tool")
+            }
+        }
+        try {
+            blockedEngine.run(
+                JSONObject().put("name", "taobao_search_prepare").put("params", JSONObject().put("keyword", "无线鼠标")),
+            )
+            fail("taobao_search_prepare 触发 E_BLOCKED 必须抛出 GatewayError")
+        } catch (e: GatewayError) {
+            assertEquals(ErrorCode.E_BLOCKED, e.code)
+            assertFalse(e.retryable)
+            assertEquals(false, e.extra?.getBoolean("handoff_allowed"))
+            assertEquals("taobao_search_prepare", e.extra?.getString("macro_id"))
+            assertEquals("open_search_deeplink", e.extra?.getString("failed_step"))
+            assertEquals(listOf("foreground_app", "open_uri"), blockedCalls)
+        }
+    }
 }

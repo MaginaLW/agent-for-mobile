@@ -1,0 +1,68 @@
+{
+  "id": "taobao_search_prepare",
+  "version": 1,
+  "app": "淘宝",
+  "expect_package": "com.taobao.taobao",
+  "description": "参数化只读搜索前置宏（候选未实测）：当不在淘宝前台时，尝试通过已登记候选深链直达商品搜索结果页、等待列表初稳（超时可安全跳过）并采集完整快照交回大脑只读汇总；若已在淘宝前台、深链未落地（E_VERIFY_FAIL）或遇系统拦截/登录墙则断点交回大脑走站内搜索框兜底，严禁下单、加购、结算或支付。",
+  "readonly": true,
+  "verified": "",
+  "params": {
+    "keyword": {
+      "type": "string",
+      "required": true,
+      "min_length": 1,
+      "max_length": 64
+    }
+  },
+  "steps": [
+    {
+      "id": "check_foreground",
+      "tool": "foreground_app",
+      "args": {},
+      "handoff_if_foreground_is": "com.taobao.taobao",
+      "handoff_reason": "当前已在淘宝内，按站规从站内搜索框输入并读回提交",
+      "assertions": {
+        "not_packages": ["com.vivo.appfilter"]
+      }
+    },
+    {
+      "id": "open_search_deeplink",
+      "tool": "open_uri",
+      "args": {
+        "uri": "taobao://s.taobao.com?q={{keyword|urlencode}}"
+      }
+    },
+    {
+      "id": "wait_taobao_foreground",
+      "tool": "wait_for",
+      "args": {
+        "condition": "app_foreground",
+        "package": "com.taobao.taobao",
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "id": "wait_results_settle",
+      "tool": "wait_for",
+      "args": {
+        "condition": "idle",
+        "quiet_ms": 800,
+        "timeout_ms": 4000
+      },
+      "optional": true
+    },
+    {
+      "id": "read_results_snapshot",
+      "tool": "ui_snapshot",
+      "args": {
+        "scope": "full"
+      },
+      "capture_as_final_snapshot": true,
+      "assertions": {
+        "package_equals": "com.taobao.taobao",
+        "blocking_overlay_false": true,
+        "no_login_wall": true
+      }
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+#Requires -Version 7.5
 <#
 一键日常只读任务编排器。
 
@@ -11,12 +11,13 @@
 用法：
   scripts/run-daily-readonly.ps1 -Suite morning
   scripts/run-daily-readonly.ps1 -Suite social -Keyword "京都红叶"
+  scripts/run-daily-readonly.ps1 -Suite search -Keyword "降噪耳机"
   scripts/run-daily-readonly.ps1 -Tasks settings,weather,clock -TimeoutMin 5 -FailFast
   scripts/run-daily-readonly.ps1 -Suite builtin -DryRun
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('', 'morning', 'social', 'builtin', 'shopping')]
+    [ValidateSet('', 'morning', 'social', 'builtin', 'shopping', 'search')]
     [string]$Suite = '',
     [string[]]$Tasks = @(),
     [ValidateSet('per-task', 'single-session')]
@@ -193,6 +194,16 @@ function Get-DailyReadonlyRegistry {
             SupportsKeyword = $false
             DefaultKeyword  = ''
         }
+        'bili-search' = [pscustomobject]@{
+            Key             = 'bili-search'
+            Name            = '哔哩哔哩关键词只读搜索摘要'
+            TaskFile        = 'scripts\tasks\bili-search-summary.md'
+            AppPackage      = 'tv.danmaku.bili'
+            OpensUi         = $true
+            Readonly        = $true
+            SupportsKeyword = $true
+            DefaultKeyword  = '东京三日游'
+        }
         'douyin' = [pscustomobject]@{
             Key             = 'douyin'
             Name            = '抖音公开推荐流只读浏览'
@@ -212,6 +223,16 @@ function Get-DailyReadonlyRegistry {
             Readonly        = $true
             SupportsKeyword = $false
             DefaultKeyword  = ''
+        }
+        'taobao-search' = [pscustomobject]@{
+            Key             = 'taobao-search'
+            Name            = '淘宝商品关键词只读搜索摘要'
+            TaskFile        = 'scripts\tasks\taobao-search-summary.md'
+            AppPackage      = 'com.taobao.taobao'
+            OpensUi         = $true
+            Readonly        = $true
+            SupportsKeyword = $true
+            DefaultKeyword  = '无线鼠标'
         }
         'jd' = [pscustomobject]@{
             Key             = 'jd'
@@ -242,6 +263,7 @@ function Get-DailyReadonlySuites {
         'social'   = @('xhs', 'bili', 'douyin')
         'builtin'  = @('settings', 'weather', 'recorder', 'browser', 'music', 'clock', 'calendar', 'gallery', 'calculator', 'filemanager', 'notes')
         'shopping' = @('taobao')
+        'search'   = @('xhs', 'bili-search', 'taobao-search')
     }
 }
 
@@ -344,7 +366,7 @@ function Resolve-DailyReadonlyTaskPlan {
         throw '不能同时指定 -Suite 与 -Tasks，请二选一。'
     }
     if (-not $hasSuite -and -not $hasTasks) {
-        throw '必须指定 -Suite（morning/social/builtin/shopping）或 -Tasks（只读任务键列表）之一。'
+        throw '必须指定 -Suite（morning/social/builtin/shopping/search）或 -Tasks（只读任务键列表）之一。'
     }
 
     $requestedKeys = [Collections.Generic.List[string]]::new()
@@ -547,7 +569,7 @@ function Invoke-DailyReadonlyOrchestration {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$RepoRoot,
-        [ValidateSet('', 'morning', 'social', 'builtin', 'shopping')]
+        [ValidateSet('', 'morning', 'social', 'builtin', 'shopping', 'search')]
         [string]$Suite = '',
         [string[]]$Tasks = @(),
         [ValidateSet('per-task', 'single-session')]

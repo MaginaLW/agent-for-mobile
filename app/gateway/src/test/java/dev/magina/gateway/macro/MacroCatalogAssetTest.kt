@@ -283,6 +283,124 @@ class MacroCatalogAssetTest {
             safetyPolicy.containsProtectedActionKeyword("我知道了"),
         )
 
+        val biliSearch = catalog.find("bili_search_prepare")
+        assertNotNull("必须加载 bili_search_prepare", biliSearch)
+        assertEquals(1, biliSearch!!.version)
+        assertEquals("哔哩哔哩", biliSearch.app)
+        assertEquals("tv.danmaku.bili", biliSearch.expectPackage)
+        assertEquals("", biliSearch.verified)
+        assertTrue(biliSearch.readonly)
+        assertEquals(setOf("keyword"), biliSearch.params.keys)
+        val biliKeywordParam = biliSearch.params.getValue("keyword")
+        assertEquals("string", biliKeywordParam.type)
+        assertTrue(biliKeywordParam.required)
+        assertEquals(1, biliKeywordParam.minLength)
+        assertEquals(64, biliKeywordParam.maxLength)
+        assertEquals(16, biliSearch.steps.size)
+        assertEquals(
+            listOf(
+                "check_foreground",
+                "launch_bili",
+                "wait_bili_foreground",
+                "wait_bili_settle",
+                "find_dismiss_push_prompt",
+                "dismiss_push_prompt",
+                "wait_after_dismiss_settle",
+                "find_search_entry",
+                "open_search_entry",
+                "wait_search_page_settle",
+                "find_search_input",
+                "type_search_keyword",
+                "find_search_submit",
+                "submit_search",
+                "wait_results_settle",
+                "read_results_snapshot",
+            ),
+            biliSearch.steps.map { it.id },
+        )
+        assertFalse(biliSearch.steps.first { it.id == "wait_bili_foreground" }.optional)
+        assertTrue(
+            "bili_search_prepare 的所有 wait_for(idle) 应为 optional=true",
+            biliSearch.steps.filter { it.tool == "wait_for" && it.argsTemplate.optString("condition") == "idle" }.all { it.optional },
+        )
+        assertTrue(
+            "bili_search_prepare 的 ui_action 必须配置 skip_if_ref_missing=true",
+            biliSearch.steps.filter { it.tool == "ui_action" }.all { it.skipIfRefMissing },
+        )
+        val biliSearchEntry = biliSearch.steps.first { it.id == "find_search_entry" }
+        assertTrue(biliSearchEntry.optional)
+        assertEquals("button", biliSearchEntry.argsTemplate.optString("role"))
+        assertEquals("搜索", biliSearchEntry.argsTemplate.optString("desc"))
+        assertFalse(biliSearchEntry.argsTemplate.optBoolean("scroll_search", true))
+        assertEquals("search_entry", biliSearchEntry.saveRef)
+        val biliSearchInput = biliSearch.steps.first { it.id == "find_search_input" }
+        assertTrue(biliSearchInput.optional)
+        assertEquals("input", biliSearchInput.argsTemplate.optString("role"))
+        assertFalse(biliSearchInput.argsTemplate.optBoolean("scroll_search", true))
+        assertEquals("search_input", biliSearchInput.saveRef)
+        val biliTypeStep = biliSearch.steps.first { it.id == "type_search_keyword" }
+        assertEquals("type_text", biliTypeStep.tool)
+        assertTrue(biliTypeStep.skipIfRefMissing)
+        assertEquals("{{ref:search_input}}", biliTypeStep.argsTemplate.optString("ref"))
+        assertEquals("{{keyword}}", biliTypeStep.argsTemplate.optString("text"))
+        assertEquals("replace", biliTypeStep.argsTemplate.optString("mode"))
+        val biliSearchSubmit = biliSearch.steps.first { it.id == "find_search_submit" }
+        assertTrue(biliSearchSubmit.optional)
+        assertEquals("button", biliSearchSubmit.argsTemplate.optString("role"))
+        assertEquals("搜索", biliSearchSubmit.argsTemplate.optString("text"))
+        assertFalse(biliSearchSubmit.argsTemplate.optBoolean("scroll_search", true))
+        assertEquals("search_submit", biliSearchSubmit.saveRef)
+        assertFalse("搜索不应命中危险/确认词", safetyPolicy.containsProtectedActionKeyword("搜索"))
+        val biliSearchSnap = biliSearch.steps.first { it.id == "read_results_snapshot" }
+        assertTrue(biliSearchSnap.captureAsFinalSnapshot)
+        assertFalse(biliSearchSnap.optional)
+        assertEquals("tv.danmaku.bili", biliSearchSnap.assertions?.packageEquals)
+        assertTrue(biliSearchSnap.assertions?.blockingOverlayFalse == true)
+        assertTrue(biliSearchSnap.assertions?.noLoginWall == true)
+
+        val taobaoSearch = catalog.find("taobao_search_prepare")
+        assertNotNull("必须加载 taobao_search_prepare", taobaoSearch)
+        assertEquals(1, taobaoSearch!!.version)
+        assertEquals("淘宝", taobaoSearch.app)
+        assertEquals("com.taobao.taobao", taobaoSearch.expectPackage)
+        assertEquals("", taobaoSearch.verified)
+        assertTrue(taobaoSearch.readonly)
+        assertEquals(setOf("keyword"), taobaoSearch.params.keys)
+        val taobaoKeywordParam = taobaoSearch.params.getValue("keyword")
+        assertEquals("string", taobaoKeywordParam.type)
+        assertTrue(taobaoKeywordParam.required)
+        assertEquals(1, taobaoKeywordParam.minLength)
+        assertEquals(64, taobaoKeywordParam.maxLength)
+        assertEquals(5, taobaoSearch.steps.size)
+        assertEquals(
+            listOf(
+                "check_foreground",
+                "open_search_deeplink",
+                "wait_taobao_foreground",
+                "wait_results_settle",
+                "read_results_snapshot",
+            ),
+            taobaoSearch.steps.map { it.id },
+        )
+        val taobaoCheckFg = taobaoSearch.steps.first { it.id == "check_foreground" }
+        assertEquals("com.taobao.taobao", taobaoCheckFg.handoffIfForegroundIs)
+        assertTrue("com.vivo.appfilter" in taobaoCheckFg.assertions?.notPackages.orEmpty())
+        val taobaoOpenUri = taobaoSearch.steps.first { it.id == "open_search_deeplink" }
+        assertEquals("open_uri", taobaoOpenUri.tool)
+        assertEquals("taobao://s.taobao.com?q={{keyword|urlencode}}", taobaoOpenUri.argsTemplate.optString("uri"))
+        assertFalse(taobaoSearch.steps.first { it.id == "wait_taobao_foreground" }.optional)
+        val taobaoSettle = taobaoSearch.steps.first { it.id == "wait_results_settle" }
+        assertTrue(taobaoSettle.optional)
+        assertEquals("idle", taobaoSettle.argsTemplate.optString("condition"))
+        assertEquals(800, taobaoSettle.argsTemplate.optInt("quiet_ms"))
+        assertEquals(4000, taobaoSettle.argsTemplate.optInt("timeout_ms"))
+        val taobaoSearchSnap = taobaoSearch.steps.first { it.id == "read_results_snapshot" }
+        assertTrue(taobaoSearchSnap.captureAsFinalSnapshot)
+        assertFalse(taobaoSearchSnap.optional)
+        assertEquals("com.taobao.taobao", taobaoSearchSnap.assertions?.packageEquals)
+        assertTrue(taobaoSearchSnap.assertions?.blockingOverlayFalse == true)
+        assertTrue(taobaoSearchSnap.assertions?.noLoginWall == true)
+
         for (absentSocialMacro in listOf("zhihu_readonly_prepare", "weibo_readonly_prepare", "kuaishou_readonly_prepare")) {
             assertEquals("未安装或已排除 App 不得注册宏：$absentSocialMacro", null, catalog.find(absentSocialMacro))
         }
@@ -333,11 +451,26 @@ class MacroCatalogAssetTest {
                         }
                     }
                 }
+                if (step.tool == "type_text") {
+                    assertTrue("${spec.id}/${step.id} type_text 必须启用 skip_if_ref_missing", step.skipIfRefMissing)
+                    val referencedSlots = MacroContract.extractReferencedRefSlots(step.argsTemplate)
+                    assertTrue("${spec.id}/${step.id} type_text 必须引用前序 save_ref 槽位", referencedSlots.isNotEmpty())
+                    for (slot in referencedSlots) {
+                        val sourceFind = findStepBySlot[slot]
+                        assertNotNull("${spec.id}/${step.id} 引用的槽位 $slot 缺少 ui_find 来源", sourceFind)
+                        assertTrue("${spec.id}/${sourceFind!!.id} 必须为 optional=true", sourceFind.optional)
+                        assertEquals("${spec.id}/${sourceFind.id} 必须指定 role=input", "input", sourceFind.argsTemplate.optString("role"))
+                        assertFalse(
+                            "${spec.id}/${sourceFind.id} 必须显式配置 scroll_search=false",
+                            sourceFind.argsTemplate.optBoolean("scroll_search", true),
+                        )
+                    }
+                }
             }
         }
 
         val listed = catalog.listForBrain()
-        assertEquals(20, listed.getInt("count"))
+        assertEquals(22, listed.getInt("count"))
         val byId = HashMap<String, JSONObject>()
         val macros = listed.getJSONArray("macros")
         for (i in 0 until macros.length()) {
@@ -382,6 +515,11 @@ class MacroCatalogAssetTest {
             assertEquals("verified", byId.getValue(verifiedNov29Id).getString("status"))
             assertEquals("2026-11-29", byId.getValue(verifiedNov29Id).getString("verified"))
             assertTrue(byId.getValue(verifiedNov29Id).getBoolean("readonly"))
+        }
+        for (unverifiedSearchId in listOf("bili_search_prepare", "taobao_search_prepare")) {
+            assertEquals("candidate_unverified", byId.getValue(unverifiedSearchId).getString("status"))
+            assertEquals("", byId.getValue(unverifiedSearchId).getString("verified"))
+            assertTrue(byId.getValue(unverifiedSearchId).getBoolean("readonly"))
         }
     }
 

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+#Requires -Version 7.5
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -261,6 +261,19 @@ switch ($scenario) {
             '[ITEM notifications | status=success | reason=none] 通知 0 条'
         ) -join "`n"
     }
+    'single_session_search_ok' {
+        $turns = 5
+        $durS = 44
+        $inTok = 82000
+        $outTok = 520
+        $cacheRead = 56000
+        $obs = @(
+            '单会话跨三端关键词只读搜索摘要：',
+            '[ITEM xhs | status=success | reason=none] 降噪耳机小红书列表摘要 5 条',
+            '[ITEM bili-search | status=success | reason=none] 降噪耳机B站公开视频列表摘要 5 条',
+            '[ITEM taobao-search | status=success | reason=none] 降噪耳机淘宝商品列表摘要 5 条'
+        ) -join "`n"
+    }
 }
 
 $traceName = "20261129-100000-$Slug-gateway-codex-leg1.jsonl"
@@ -391,6 +404,8 @@ exit 0
             'm0-1-bluetooth-off',
             'm0-2-wechat-text',
             'm0-4-wechat-screenshot',
+            'wechat-send-text',
+            'wechat-send-screenshot',
             'wechat-landscape-prepare',
             'p0-safety-allow',
             'kuaishou',
@@ -405,13 +420,17 @@ exit 0
         $registry = Get-DailyReadonlyRegistry
         Assert-True (-not $registry.Contains('kuaishou')) '注册表严禁包含 kuaishou'
         Assert-True ($registry.Contains('douyin')) '注册表应包含 PA2553 实测已装的 douyin'
+        Assert-True ($registry.Contains('bili-search') -and $registry.Contains('taobao-search')) '注册表应包含 bili-search 与 taobao-search'
+        Assert-True ($registry['bili-search'].SupportsKeyword -and $registry['bili-search'].DefaultKeyword -ceq '东京三日游' -and $registry['bili-search'].AppPackage -ceq 'tv.danmaku.bili') 'bili-search 注册表元数据不符'
+        Assert-True ($registry['taobao-search'].SupportsKeyword -and $registry['taobao-search'].DefaultKeyword -ceq '无线鼠标' -and $registry['taobao-search'].AppPackage -ceq 'com.taobao.taobao') 'taobao-search 注册表元数据不符'
         Assert-True (-not $registry.Contains('zhihu') -and -not $registry.Contains('weibo')) '未安装的 zhihu/weibo 不得加入注册表'
         foreach ($k in $registry.Keys) {
             Assert-True ([bool]$registry[$k].Readonly) "注册表任务 $k 必须标记 Readonly=true"
         }
         $suites = Get-DailyReadonlySuites
         Assert-True ((@($suites['social']) -join ',') -ceq 'xhs,bili,douyin') 'social 套餐应为 xhs,bili,douyin'
-        foreach ($suiteName in @('morning', 'social', 'builtin')) {
+        Assert-True ((@($suites['search']) -join ',') -ceq 'xhs,bili-search,taobao-search') 'search 套餐应为 xhs,bili-search,taobao-search'
+        foreach ($suiteName in @('morning', 'social', 'builtin', 'search')) {
             $planCheck = Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot -Suite $suiteName
             Assert-True ($planCheck.Items.Count -ge 2) "套餐 $suiteName 应至少包含 2 项有效只读任务"
         }
@@ -1180,6 +1199,106 @@ exit 0
         Assert-True (-not (Test-Path -LiteralPath $ssDryDir)) 'DryRun 不得落盘简报'
         $dryCalls = @(Read-JsonlLog $dispatchLog)
         Assert-True ($dryCalls.Count -eq 1 -and $dryCalls[0].dry_run -eq $true) 'single-session DryRun 应仅调 1 次 dispatch -DryRun'
+    }
+
+    Test-Case 'suite_search_parameterizes_all_three_apps_and_supports_single_session' {
+        $targetKeyword = '降噪耳机'
+        $encodedTarget = [Uri]::EscapeDataString($targetKeyword)
+        $encodedXhsDefault = [Uri]::EscapeDataString('东京三日游')
+        $encodedTaobaoDefault = [Uri]::EscapeDataString('无线鼠标')
+        $checksDir = Join-Path $repoRoot '.checks'
+
+        # 1) per-task 模式：-Suite search -Keyword "降噪耳机" 跨三 App 替换（JSON keyword + 中文 urlencode）并在 finally 清理
+        Reset-MockState -Scenario 'all_success'
+        $summarySearch = Join-Path $scratch 'summary-search-pertask'
+        $runSearch = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'search' `
+            -Keyword $targetKeyword `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summarySearch
+        Assert-True $runSearch.Ok 'search 套餐 per-task 应成功'
+        $dispatches = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dispatches.Count -eq 3) "search 套餐应派单 3 次，实际 $($dispatches.Count)"
+        Assert-True ($dispatches[0].slug -match '^m3-daily-xhs-') '第 1 项应为 xhs'
+        Assert-True ($dispatches[1].slug -match '^m3-daily-bili-search-') '第 2 项应为 bili-search'
+        Assert-True ($dispatches[2].slug -match '^m3-daily-taobao-search-') '第 3 项应为 taobao-search'
+
+        foreach ($call in $dispatches) {
+            Assert-True ($call.task_file -match '\.checks[\\/]daily-task-[0-9a-f]+-(?:xhs|bili-search|taobao-search)\.md$') "search 项应使用 .checks 临时卡，实际：$($call.task_file)"
+            Assert-True (-not (Test-Path -LiteralPath $call.task_file)) "临时任务卡必须在 finally 清理：$($call.task_file)"
+        }
+
+        $capturedXhs = Get-Content -LiteralPath $dispatches[0].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedXhs.Contains('xhs_search_prepare', [StringComparison]::Ordinal)) 'xhs 临时卡应保留 xhs_search_prepare'
+        Assert-True ($capturedXhs.Contains('"keyword": "降噪耳机"', [StringComparison]::Ordinal)) 'xhs 临时卡应替换 JSON keyword'
+        Assert-True ($capturedXhs.Contains("xhsdiscover://search/result?keyword=$encodedTarget", [StringComparison]::Ordinal)) 'xhs 临时卡应替换中文 urlencode 深链'
+        Assert-True (-not $capturedXhs.Contains('东京三日游', [StringComparison]::Ordinal) -and -not $capturedXhs.Contains($encodedXhsDefault, [StringComparison]::Ordinal)) 'xhs 临时卡不得残留默认关键词或编码'
+
+        $capturedBili = Get-Content -LiteralPath $dispatches[1].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedBili.Contains('bili_search_prepare', [StringComparison]::Ordinal)) 'bili-search 临时卡应保留 bili_search_prepare'
+        Assert-True ($capturedBili.Contains('"keyword": "降噪耳机"', [StringComparison]::Ordinal)) 'bili-search 临时卡应替换 JSON keyword'
+        Assert-True ($capturedBili.Contains('type_text(text="降噪耳机", mode="replace")', [StringComparison]::Ordinal)) 'bili-search 兜底站内搜索指引应替换关键词'
+        Assert-True (-not $capturedBili.Contains('东京三日游', [StringComparison]::Ordinal)) 'bili-search 临时卡不得残留默认关键词'
+
+        $capturedTaobao = Get-Content -LiteralPath $dispatches[2].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedTaobao.Contains('taobao_search_prepare', [StringComparison]::Ordinal)) 'taobao-search 临时卡应保留 taobao_search_prepare'
+        Assert-True ($capturedTaobao.Contains('"keyword": "降噪耳机"', [StringComparison]::Ordinal)) 'taobao-search 临时卡应替换 JSON keyword'
+        Assert-True ($capturedTaobao.Contains("taobao://s.taobao.com?q=$encodedTarget", [StringComparison]::Ordinal)) 'taobao-search 临时卡应替换中文 urlencode 候选深链'
+        Assert-True (-not $capturedTaobao.Contains('无线鼠标', [StringComparison]::Ordinal) -and -not $capturedTaobao.Contains($encodedTaobaoDefault, [StringComparison]::Ordinal)) 'taobao-search 临时卡不得残留默认关键词或编码'
+
+        # 批次预热 1 次 + xhs->bili-search 1 次 + bili-search->taobao-search 1 次 = 3 次 bootstrap
+        $boots = @(Read-JsonlLog $bootstrapLog)
+        Assert-True ($boots.Count -eq 3) "search 跨三端应调用 3 次 bootstrap，实际 $($boots.Count)"
+
+        # 2) single-session 模式：-Suite search -Keyword "降噪耳机" -SessionMode single-session
+        Reset-MockState -Scenario 'single_session_search_ok' -BootCold $true -InitialSvcState 'absent'
+        $summarySearchSs = Join-Path $scratch 'summary-search-ss'
+        $runSearchSs = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'search' `
+            -Keyword $targetKeyword `
+            -SessionMode 'single-session' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summarySearchSs
+        Assert-True $runSearchSs.Ok 'search single-session 应成功'
+        Assert-True ($runSearchSs.SessionMode -ceq 'single-session') 'SessionMode 应为 single-session'
+        Assert-True ($runSearchSs.GatewayLifecycle -ceq 'cold_started_and_stopped') "生命周期不符：$($runSearchSs.GatewayLifecycle)"
+
+        $ssCalls = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($ssCalls.Count -eq 1) "search single-session 只应派单 1 次，实际 $($ssCalls.Count)"
+        Assert-True ($ssCalls[0].slug -match '^m3-daily-batch-search-\d{8}-\d{6}$') "批 slug 不符：$($ssCalls[0].slug)"
+        $capturedSs = Get-Content -LiteralPath $ssCalls[0].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedSs.Contains('xhs_search_prepare', [StringComparison]::Ordinal) -and $capturedSs.Contains('bili_search_prepare', [StringComparison]::Ordinal) -and $capturedSs.Contains('taobao_search_prepare', [StringComparison]::Ordinal)) '单会话搜索聚合卡应包含全部三枚搜索宏'
+        Assert-True ($capturedSs.Contains("xhsdiscover://search/result?keyword=$encodedTarget", [StringComparison]::Ordinal) -and $capturedSs.Contains("taobao://s.taobao.com?q=$encodedTarget", [StringComparison]::Ordinal)) '单会话搜索聚合卡应完成双端中文 urlencode 替换'
+        Assert-True (-not $capturedSs.Contains('东京三日游', [StringComparison]::Ordinal) -and -not $capturedSs.Contains('无线鼠标', [StringComparison]::Ordinal)) '单会话搜索聚合卡不得残留默认关键词'
+        Assert-True ($capturedSs.Contains('press_key(key="home")', [StringComparison]::Ordinal)) '单会话跨三 UI App 应包含回桌面指引'
+
+        $ssJson = Get-Content -LiteralPath $runSearchSs.JsonSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 8
+        Assert-True ($ssJson.totals.planned -eq 3 -and $ssJson.totals.executed -eq 3 -and $ssJson.totals.success -eq 3 -and $ssJson.totals.fail -eq 0 -and $ssJson.totals.dispatch_count -eq 1) 'search single-session totals 不符'
+        Assert-True ((@($ssJson.items | ForEach-Object { [string]$_.key }) -join ',') -ceq 'xhs,bili-search,taobao-search') 'search single-session items 键序不符'
+
+        # 3) 真实 CLI + 真实 dispatch -DryRun 集成校验 -Suite search -Keyword -SessionMode single-session
+        Reset-MockState
+        $summarySearchDry = Join-Path $scratch 'summary-search-dryrun'
+        $drySearchOut = & $pwshPath -NoProfile -File $scriptPath `
+            -Suite 'search' `
+            -Keyword $targetKeyword `
+            -SessionMode 'single-session' `
+            -DryRun `
+            -BootstrapScriptPath $mockBootstrap `
+            -SummaryDir $summarySearchDry 2>&1
+        Assert-True ($LASTEXITCODE -eq 0) "search single-session 真实 dispatch -DryRun 失败（exit=$LASTEXITCODE）：$($drySearchOut | Out-String)"
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) 'DryRun 不得调用 bootstrap'
+        Assert-True (-not (Test-Path -LiteralPath $summarySearchDry)) 'DryRun 不得写出简报目录'
+        $leftoverSearch = @(Get-ChildItem -LiteralPath $checksDir -Filter 'daily-*.md' -ErrorAction SilentlyContinue)
+        Assert-True ($leftoverSearch.Count -eq 0) 'search 编排后 .checks 不得残留 daily-*.md 临时文件'
     }
 
     Write-Host "run daily readonly offline: $passed passed, 0 failed"
