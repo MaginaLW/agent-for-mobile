@@ -23,6 +23,9 @@ param(
     [ValidateRange(1, 60)]
     [int]$TimeoutMin = 5,
     [bool]$ReturnHomeBetweenTasks = $true,
+    [bool]$ManageGatewayLifecycle = $true,
+    [string]$AdbCommand = 'adb',
+    [string]$BatchLockPath = '',
     [switch]$FailFast,
     [switch]$DryRun,
     [string]$Model = '',
@@ -36,6 +39,10 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
+
+if (-not (Get-Command Get-GatewayForegroundServiceState -CommandType Function -ErrorAction SilentlyContinue)) {
+    . (Join-Path $PSScriptRoot 'lib\dispatch-profile.ps1')
+}
 
 function Get-DailyReadonlyRegistry {
     return [ordered]@{
@@ -227,7 +234,35 @@ function Get-DailyReadonlySuites {
         'morning'  = @('settings', 'weather', 'calendar', 'notifications')
         'social'   = @('xhs', 'bili', 'douyin')
         'builtin'  = @('settings', 'weather', 'recorder', 'browser', 'music', 'clock', 'calendar', 'gallery', 'calculator', 'filemanager', 'notes')
-        'shopping' = @('taobao', 'jd')
+        'shopping' = @('taobao')
+    }
+}
+
+function Stop-DailyBatchOwnedGatewayService {
+    param(
+        [string]$AdbCommand = 'adb',
+        [int]$TimeoutSec = 3
+    )
+
+    $global:LASTEXITCODE = 0
+    try {
+        & $AdbCommand shell run-as dev.magina.gateway am stopservice --user 0 -n dev.magina.gateway/.GatewayService 2>&1 | Out-Null
+    }
+    catch {
+    }
+    $global:LASTEXITCODE = 0
+
+    $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(0, $TimeoutSec))
+    $state = 'unknown'
+    while ($true) {
+        $state = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand
+        if ($state -ceq 'absent') { break }
+        if ([DateTime]::UtcNow -ge $deadline) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    return [pscustomobject]@{
+        Stopped    = ($state -ceq 'absent')
+        FinalState = $state
     }
 }
 
@@ -500,14 +535,20 @@ function Build-DailyMarkdownSummary {
         [Parameter(Mandatory)][bool]$ReturnHomeBetweenTasks,
         [Parameter(Mandatory)][bool]$FailFast,
         [AllowEmptyString()][string]$ShortCircuitReason,
-        [Parameter(Mandatory)][object[]]$Results
+        [Parameter(Mandatory)][object[]]$Results,
+        [string]$BatchId = '',
+        [string]$GatewayLifecycle = ''
     )
+
+    $resolvedBatchId = if ([string]::IsNullOrWhiteSpace($BatchId)) { "daily-$RunStamp-$Tag" } else { $BatchId }
+    $resolvedLifecycle = if ([string]::IsNullOrWhiteSpace($GatewayLifecycle)) { 'unknown' } else { $GatewayLifecycle }
 
     $total = $Results.Count
     $cntSuccess = @($Results | Where-Object { $_.Result -ceq 'success' }).Count
     $cntPaused = @($Results | Where-Object { $_.Result -ceq 'paused' }).Count
     $cntSkipped = @($Results | Where-Object { $_.Result -ceq 'skipped' }).Count
-    $cntFail = $total - $cntSuccess - $cntPaused - $cntSkipped
+    $cntNotExecuted = @($Results | Where-Object { $_.Result -ceq 'not_executed' }).Count
+    $cntFail = $total - $cntSuccess - $cntPaused - $cntSkipped - $cntNotExecuted
     $totalDur = [int64]0
     $totalInTok = [int64]0
     $totalOutTok = [int64]0
@@ -520,14 +561,15 @@ function Build-DailyMarkdownSummary {
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add("# 日常只读任务简报（$Tag）")
     $lines.Add('')
-    $lines.Add("- 运行批次：``$RunStamp``（开始时间：``$StartedAtIso``）")
-    $lines.Add("- 调度模式：``$Mode``")
+    $lines.Add("- 批次 ID：``$resolvedBatchId``（运行批次：``$RunStamp`` · 开始时间：``$StartedAtIso``）")
+    $lines.Add("- 调度模式：``$Mode``（默认套餐仅覆盖已实测稳定项；候选项仍可通过显式 ``-Tasks`` 调度）")
+    $lines.Add("- 网关生命周期：``$resolvedLifecycle``")
     if (-not [string]::IsNullOrWhiteSpace($Keyword)) {
         $safeKw = ConvertTo-DailyDesensitizedText -Text $Keyword -MaxLength 60
         $lines.Add("- 搜索关键词：``$safeKw``")
     }
     $lines.Add("- 编排参数：``timeout_min=$TimeoutMin`` · ``return_home_between_tasks=$ReturnHomeBetweenTasks`` · ``fail_fast=$FailFast`` · ``retry=never``")
-    $lines.Add("- 执行汇总：总计 **$total**（成功 **$cntSuccess** · 暂停 **$cntPaused** · 失败 **$cntFail** · 跳过 **$cntSkipped**），累计耗时 **${totalDur}s**，Token ``in=$totalInTok / out=$totalOutTok``")
+    $lines.Add("- 执行汇总：总计 **$total**（成功 **$cntSuccess** · 暂停 **$cntPaused** · 失败 **$cntFail** · 跳过 **$cntSkipped** · 未执行 **$cntNotExecuted**），累计耗时 **${totalDur}s**，Token ``in=$totalInTok / out=$totalOutTok``")
     if (-not [string]::IsNullOrWhiteSpace($ShortCircuitReason)) {
         $safeAbort = ConvertTo-DailyDesensitizedText -Text $ShortCircuitReason
         $lines.Add("- 短路终止：``$safeAbort``")
@@ -568,6 +610,9 @@ function Build-DailyMarkdownSummary {
         elseif ($r.Result -ceq 'skipped') {
             $lines.Add('- 摘要：未派单（已被前序短路规则跳过）。')
         }
+        elseif ($r.Result -ceq 'not_executed') {
+            $lines.Add('- 摘要：未执行（批次前置预热失败，未进入派单）。')
+        }
         else {
             $lines.Add('- 摘要：无附加观察文本。')
         }
@@ -588,6 +633,9 @@ function Invoke-DailyReadonlyOrchestration {
         [ValidateRange(1, 60)]
         [int]$TimeoutMin = 5,
         [bool]$ReturnHomeBetweenTasks = $true,
+        [bool]$ManageGatewayLifecycle = $true,
+        [string]$AdbCommand = 'adb',
+        [string]$BatchLockPath = '',
         [switch]$FailFast,
         [switch]$DryRun,
         [string]$Model = '',
@@ -618,19 +666,28 @@ function Invoke-DailyReadonlyOrchestration {
     if (-not (Test-Path -LiteralPath $resolvedDispatch -PathType Leaf)) {
         throw "派单脚本不存在：$resolvedDispatch"
     }
-    if (-not $DryRun -and $ReturnHomeBetweenTasks -and -not (Test-Path -LiteralPath $resolvedBootstrap -PathType Leaf)) {
+    if (-not $DryRun -and ($ReturnHomeBetweenTasks -or $ManageGatewayLifecycle) -and -not (Test-Path -LiteralPath $resolvedBootstrap -PathType Leaf)) {
         throw "冷态起服/回桌面脚本不存在：$resolvedBootstrap"
     }
 
     $plan = Resolve-DailyReadonlyTaskPlan -RepoRoot $RepoRoot -Suite $Suite -Tasks $Tasks
     $runStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $startedAtIso = Get-Date -Format 's'
+    $batchId = "daily-$runStamp-$($plan.Tag)"
     $checksDir = Join-Path $RepoRoot '.checks'
+    $resolvedLockPath = if ([string]::IsNullOrWhiteSpace($BatchLockPath)) {
+        Join-Path $checksDir 'daily-readonly.lock'
+    }
+    else { $BatchLockPath }
     $tempFiles = [Collections.Generic.List[string]]::new()
     $results = [Collections.Generic.List[object]]::new()
     $shortCircuitReason = ''
     $shortCircuitFailReason = ''
     $lastUiAppPackage = ''
+    $batchOwnedGatewayService = $false
+    $gatewayLifecycle = if ($DryRun) { 'dry_run' } elseif (-not $ManageGatewayLifecycle) { 'managed_per_task' } else { 'pending' }
+    $lockStream = $null
+    $lockAcquired = $false
 
     # 统计重复键，保证同批自定义任务即使重名也有唯一 slug
     $keyCounts = @{}
@@ -639,8 +696,96 @@ function Invoke-DailyReadonlyOrchestration {
         $keyCounts[$item.Key]++
     }
 
+    if (-not $DryRun) {
+        $lockDir = Split-Path -Parent $resolvedLockPath
+        if (-not [string]::IsNullOrWhiteSpace($lockDir)) {
+            New-Item -ItemType Directory -Force -Path $lockDir | Out-Null
+        }
+        try {
+            $lockStream = [IO.File]::Open(
+                $resolvedLockPath,
+                [IO.FileMode]::OpenOrCreate,
+                [IO.FileAccess]::ReadWrite,
+                [IO.FileShare]::None
+            )
+            $lockAcquired = $true
+        }
+        catch {
+            throw "已有另一个日常只读编排批次正在运行（锁文件：$resolvedLockPath）：$($_.Exception.Message)"
+        }
+    }
+
     try {
-        for ($i = 0; $i -lt $plan.Items.Count; $i++) {
+        $prewarmFailed = $false
+        if (-not $DryRun -and $ManageGatewayLifecycle) {
+            $bootArgs = @('-NoProfile', '-File', $resolvedBootstrap, '-Json')
+            if ($ReturnHomeBetweenTasks) {
+                $bootArgs += '-ReturnHome'
+            }
+            $global:LASTEXITCODE = 0
+            $bootLines = @(& $pwshPath @bootArgs 2>&1 | ForEach-Object { "$_" })
+            $bootExit = $LASTEXITCODE
+            $bootText = ($bootLines -join "`n").Trim()
+            $bootObj = $null
+            try {
+                if (-not [string]::IsNullOrWhiteSpace($bootText)) {
+                    $bootObj = $bootText | ConvertFrom-Json -Depth 6
+                }
+            }
+            catch {
+                $bootObj = $null
+            }
+            if ($bootExit -eq 0 -and $null -ne $bootObj -and [bool]$bootObj.Ok) {
+                if ([bool]$bootObj.ColdStarted) {
+                    $batchOwnedGatewayService = $true
+                    $gatewayLifecycle = 'cold_started'
+                    if ([bool]$bootObj.ReturnedHome) {
+                        $lastUiAppPackage = ''
+                    }
+                }
+                else {
+                    $batchOwnedGatewayService = $false
+                    $gatewayLifecycle = 'borrowed_existing'
+                }
+            }
+            else {
+                $bootStatus = if ($null -ne $bootObj -and -not [string]::IsNullOrWhiteSpace([string]$bootObj.Status)) {
+                    [string]$bootObj.Status
+                }
+                else { "exit-$bootExit" }
+                $shortCircuitReason = "batch-bootstrap-failed:$bootStatus"
+                $gatewayLifecycle = 'bootstrap_failed'
+                $prewarmFailed = $true
+                for ($i = 0; $i -lt $plan.Items.Count; $i++) {
+                    $item = $plan.Items[$i]
+                    $idx = $i + 1
+                    $slugSuffix = if ($keyCounts[$item.Key] -gt 1) { "$runStamp-$idx" } else { $runStamp }
+                    $slug = "m3-daily-$($item.Key)-$slugSuffix"
+                    $results.Add([pscustomobject]@{
+                        Index            = $idx
+                        Key              = $item.Key
+                        Name             = $item.Name
+                        Slug             = $slug
+                        Result           = 'not_executed'
+                        FailReason       = 'batch-bootstrap-failed'
+                        DurS             = $null
+                        Turns            = $null
+                        InTok            = $null
+                        OutTok           = $null
+                        CacheRead        = $null
+                        TraceFile        = ''
+                        Note             = "批次前置网关预热失败（$bootStatus）"
+                        Observation      = ''
+                        BootstrapInvoked = $false
+                        ReturnedHome     = $false
+                        BootstrapStatus  = ''
+                        ExitCode         = $bootExit
+                    })
+                }
+            }
+        }
+
+        for ($i = 0; (-not $prewarmFailed) -and ($i -lt $plan.Items.Count); $i++) {
             $item = $plan.Items[$i]
             $idx = $i + 1
             $slugSuffix = if ($keyCounts[$item.Key] -gt 1) { "$runStamp-$idx" } else { $runStamp }
@@ -868,10 +1013,35 @@ function Invoke-DailyReadonlyOrchestration {
         }
     }
     finally {
+        if ($batchOwnedGatewayService) {
+            try {
+                $stopRes = Stop-DailyBatchOwnedGatewayService -AdbCommand $AdbCommand
+                $batchOwnedGatewayService = $false
+                if ($stopRes.Stopped) {
+                    $gatewayLifecycle = 'cold_started_and_stopped'
+                }
+                else {
+                    $gatewayLifecycle = 'cold_started_stop_unverified'
+                    Write-Warning "批次冷态起服的 GatewayService 停止后未能验证为 absent（当前状态：$($stopRes.FinalState)）。"
+                }
+            }
+            catch {
+                $batchOwnedGatewayService = $false
+                $gatewayLifecycle = 'cold_started_stop_unverified'
+                Write-Warning "批次清理 GatewayService 失败：$($_.Exception.Message)"
+            }
+        }
         foreach ($tmp in $tempFiles) {
             if (-not [string]::IsNullOrWhiteSpace($tmp) -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
                 Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
             }
+        }
+        if ($null -ne $lockStream) {
+            try { $lockStream.Dispose() } catch {}
+            $lockStream = $null
+        }
+        if ($lockAcquired -and -not [string]::IsNullOrWhiteSpace($resolvedLockPath) -and (Test-Path -LiteralPath $resolvedLockPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $resolvedLockPath -Force -ErrorAction SilentlyContinue
         }
     }
 
@@ -890,7 +1060,9 @@ function Invoke-DailyReadonlyOrchestration {
             -ReturnHomeBetweenTasks $ReturnHomeBetweenTasks `
             -FailFast:([bool]$FailFast) `
             -ShortCircuitReason $shortCircuitReason `
-            -Results $results.ToArray()
+            -Results $results.ToArray() `
+            -BatchId $batchId `
+            -GatewayLifecycle $gatewayLifecycle
         [IO.File]::WriteAllText($summaryPath, $markdown + "`n", [Text.UTF8Encoding]::new($false))
     }
 
@@ -899,10 +1071,12 @@ function Invoke-DailyReadonlyOrchestration {
 
     return [pscustomobject]@{
         Ok                 = $ok
+        BatchId            = $batchId
         RunStamp           = $runStamp
         Mode               = $plan.Mode
         Tag                = $plan.Tag
         DryRun             = [bool]$DryRun
+        GatewayLifecycle   = $gatewayLifecycle
         ShortCircuitReason = $shortCircuitReason
         SummaryFileName    = $summaryFileName
         SummaryPath        = $summaryPath
@@ -919,6 +1093,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         -Keyword $Keyword `
         -TimeoutMin $TimeoutMin `
         -ReturnHomeBetweenTasks $ReturnHomeBetweenTasks `
+        -ManageGatewayLifecycle $ManageGatewayLifecycle `
+        -AdbCommand $AdbCommand `
+        -BatchLockPath $BatchLockPath `
         -FailFast:$FailFast `
         -DryRun:$DryRun `
         -Model $Model `

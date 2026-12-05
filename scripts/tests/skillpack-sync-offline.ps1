@@ -147,6 +147,44 @@ function Assert-SkillPackSync {
     foreach ($gk in $guideKeys) {
         Assert-True ($gk -in $registeredPackages) "apps.json app_guides 键 $gk 未在 aliases 注册。"
     }
+
+    $slaProp = $AppsJson.PSObject.Properties['share_landing_activities']
+    Assert-True ($null -ne $slaProp) 'apps.json 缺少 share_landing_activities。'
+    $sla = $slaProp.Value
+    Assert-True (
+        $null -ne $sla -and
+        -not ($sla -is [System.Array]) -and
+        ($sla -is [System.Management.Automation.PSCustomObject] -or $sla -is [Collections.IDictionary])
+    ) 'apps.json share_landing_activities 必须是 JSON 对象。'
+
+    $slaEntries = if ($sla -is [Collections.IDictionary]) {
+        @($sla.GetEnumerator() | ForEach-Object { [pscustomobject]@{ Name = [string]$_.Key; Value = $_.Value } })
+    }
+    else {
+        @($sla.PSObject.Properties)
+    }
+    foreach ($entry in $slaEntries) {
+        $pkg = [string]$entry.Name
+        Assert-True ($pkg -in $registeredPackages) "apps.json share_landing_activities 键 $pkg 未在 aliases 注册。"
+        foreach ($bp in $blockedPrefixes) {
+            Assert-True (-not $pkg.StartsWith([string]$bp, [StringComparison]::Ordinal)) "apps.json share_landing_activities 包含黑名单包名：$pkg"
+        }
+        $val = $entry.Value
+        Assert-True ($val -is [System.Array] -or $val -is [Collections.IList]) "apps.json share_landing_activities[$pkg] 必须为非空数组。"
+        $activities = @($val)
+        Assert-True ($activities.Count -ge 1) "apps.json share_landing_activities[$pkg] 不得为空数组。"
+        foreach ($act in $activities) {
+            Assert-True ($act -is [string] -and -not [string]::IsNullOrWhiteSpace($act)) "apps.json share_landing_activities[$pkg] 包含空或非字符串类名。"
+            $trimmedAct = $act.Trim()
+            Assert-True (
+                $trimmedAct -ceq $act -and
+                $trimmedAct.Contains('.', [StringComparison]::Ordinal) -and
+                -not $trimmedAct.StartsWith('.', [StringComparison]::Ordinal) -and
+                -not $trimmedAct.EndsWith('.', [StringComparison]::Ordinal) -and
+                $trimmedAct -notmatch '\s'
+            ) "apps.json share_landing_activities[$pkg] 必须使用完整类名（FQCN），拒绝简写或非法类名：$act"
+        }
+    }
 }
 
 function Assert-MacroAssetsSync {
@@ -343,7 +381,7 @@ Test-Case 'preamble_is_device_agnostic_and_tasks_dryrun_clean' {
         'scripts\tasks\m0-5-jd-order.md'                 = 'jd_readonly_prepare'
         'scripts\tasks\taobao-order-readonly.md'         = 'taobao_readonly_prepare'
         'scripts\tasks\wechat-readonly-prepare.md'       = 'wechat_readonly_prepare'
-        'scripts\tasks\bili-readonly-browse.md'          = 'bili_readonly_prepare'
+        'scripts\tasks\bili-readonly-browse.md'          = 'bili_readonly_feed_prepare'
         'scripts\tasks\settings-state-check.md'          = 'settings_state_readonly_check'
         'scripts\tasks\gallery-readonly-check.md'        = 'gallery_readonly_prepare'
         'scripts\tasks\clock-readonly-prepare.md'        = 'clock_readonly_prepare'
@@ -403,6 +441,20 @@ Test-Case 'negative_selftest_rejects_unverified_promotion_duplicates_and_manifes
         Assert-SkillPackSync -AppsJson $appsJson -DeeplinksJson $deeplinksJson -SafetyJson $safetyJson `
             -DeeplinksMd $deeplinksMd -ManifestXml $badManifest
     } 'AndroidManifest\.xml <queries> 不一致'
+
+    $badAppsEmptySla = $appsJson | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+    $badAppsEmptySla.share_landing_activities | Add-Member -NotePropertyName 'com.tencent.mm' -NotePropertyValue @() -Force
+    Assert-Throws {
+        Assert-SkillPackSync -AppsJson $badAppsEmptySla -DeeplinksJson $deeplinksJson -SafetyJson $safetyJson `
+            -DeeplinksMd $deeplinksMd -ManifestXml $manifestXml
+    } '不得为空数组'
+
+    $badAppsShortSla = $appsJson | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+    $badAppsShortSla.share_landing_activities | Add-Member -NotePropertyName 'com.tencent.mm' -NotePropertyValue @('ShareImgUI') -Force
+    Assert-Throws {
+        Assert-SkillPackSync -AppsJson $badAppsShortSla -DeeplinksJson $deeplinksJson -SafetyJson $safetyJson `
+            -DeeplinksMd $deeplinksMd -ManifestXml $manifestXml
+    } '完整类名|FQCN'
 
     $badMacroRoot = Join-Path $repoRoot ('.checks\skillpack-macro-neg-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $badMacroRoot -Force | Out-Null
