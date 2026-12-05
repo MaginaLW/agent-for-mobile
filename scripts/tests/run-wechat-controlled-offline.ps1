@@ -210,6 +210,50 @@ switch ($scenario) {
         $note = 'executor=gateway'
         $obs = '微信未登录（LOGIN_WALL），尚未调用危险工具'
     }
+    'timeout_result_confirm_timeout' {
+        $result = 'timeout'
+        $failReason = 'confirm-timeout'
+        $exitCode = 1
+        $durS = 95
+        $note = 'executor=gateway | gateway-tool-failure'
+        $obs = 'ConfirmOverlay 确认过期未放行，返回 confirm-timeout'
+    }
+    'timeout_result_confirm_timeout_conflict' {
+        $result = 'timeout'
+        $failReason = 'confirm-timeout'
+        $exitCode = 1
+        $durS = 100
+        $note = 'executor=gateway | in-flight-tool-interrupted'
+        $obs = '确认超时同时存在在途工具中断信号'
+    }
+    'foreign_slug_only_ledger' {
+        $writeLedger = $false
+        if (-not (Test-Path -LiteralPath $env:WC_MOCK_LEDGER -PathType Leaf)) {
+            Set-Content -LiteralPath $env:WC_MOCK_LEDGER -Value 'time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason' -Encoding utf8
+        }
+        $foreignRow = '2026-12-05T12:00:00,other-concurrent-slug-20261205,1,codex,,1,1000,50,500,0,,999,success,00000000-0000-0000-0000-000000000002,foreign-success.jsonl,executor=gateway,'
+        Add-Content -LiteralPath $env:WC_MOCK_LEDGER -Value $foreignRow -Encoding utf8
+        $result = 'fail'
+        $failReason = 'verify-fail'
+        $exitCode = 1
+        $note = 'executor=gateway | gateway-tool-failure'
+        $obs = '本单前置校验失败且未写台账行'
+    }
+    'duplicate_same_slug_ledger' {
+        $writeLedger = $false
+        if (-not (Test-Path -LiteralPath $env:WC_MOCK_LEDGER -PathType Leaf)) {
+            Set-Content -LiteralPath $env:WC_MOCK_LEDGER -Value 'time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason' -Encoding utf8
+        }
+        $dupTrace1 = "20261205-120000-$Slug-dup1.jsonl"
+        $dupTrace2 = "20261205-120001-$Slug-dup2.jsonl"
+        Add-Content -LiteralPath $env:WC_MOCK_LEDGER -Value "2026-12-05T12:00:00,$Slug,1,codex,$Model,1,40000,200,20000,0,,20,success,00000000-0000-0000-0000-000000000003,$dupTrace1,executor=gateway," -Encoding utf8
+        Add-Content -LiteralPath $env:WC_MOCK_LEDGER -Value "2026-12-05T12:00:01,$Slug,1,codex,$Model,1,41000,210,21000,0,,21,success,00000000-0000-0000-0000-000000000004,$dupTrace2,executor=gateway," -Encoding utf8
+        $result = 'success'
+        $failReason = ''
+        $exitCode = 0
+        $note = 'executor=gateway'
+        $obs = '模拟同 slug 写入两条重复台账记录'
+    }
 }
 
 $traceName = "20261205-120000-$Slug-gateway-codex-leg1.jsonl"
@@ -525,20 +569,22 @@ exit $exitCode
 
     Test-Case 'zero_retry_and_outcome_classification_matrix' {
         $matrix = @(
-            @{ Scenario = 'confirmed_success';             ExpectedClass = 'confirmed_and_verified'; ExpectedOk = $true;  ExpectedReason = '' },
-            @{ Scenario = 'confirmed_success_mentions_code'; ExpectedClass = 'confirmed_and_verified'; ExpectedOk = $true; ExpectedReason = '' },
-            @{ Scenario = 'safety_denied';                 ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'safety-denied' },
-            @{ Scenario = 'confirm_timeout';               ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'confirm-timeout' },
-            @{ Scenario = 'stale_context';                 ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'stale-context' },
-            @{ Scenario = 'no_ledger_e_confirm_timeout';   ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'confirm-timeout' },
-            @{ Scenario = 'no_ledger_e_stale_ref';         ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'stale-context' },
-            @{ Scenario = 'no_ledger_e_blocked';           ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'safety-denied' },
-            @{ Scenario = 'dispatch_timeout';              ExpectedClass = 'uncertain_timeout';      ExpectedOk = $false; ExpectedReason = 'dispatch-timeout' },
-            @{ Scenario = 'in_flight_interrupted';         ExpectedClass = 'uncertain_timeout';      ExpectedOk = $false; ExpectedReason = 'in-flight-tool-interrupted' },
-            @{ Scenario = 'mcp_transport_failure';         ExpectedClass = 'uncertain_timeout';      ExpectedOk = $false; ExpectedReason = 'mcp-transport-failure' },
-            @{ Scenario = 'preflight_fail';                ExpectedClass = 'failed';                 ExpectedOk = $false; ExpectedReason = 'preflight' },
-            @{ Scenario = 'verify_fail';                   ExpectedClass = 'failed';                 ExpectedOk = $false; ExpectedReason = 'verify-fail' },
-            @{ Scenario = 'paused_login_wall';             ExpectedClass = 'failed';                 ExpectedOk = $false; ExpectedReason = 'precondition-paused' }
+            @{ Scenario = 'confirmed_success';                     ExpectedClass = 'confirmed_and_verified'; ExpectedOk = $true;  ExpectedReason = '' },
+            @{ Scenario = 'confirmed_success_mentions_code';         ExpectedClass = 'confirmed_and_verified'; ExpectedOk = $true;  ExpectedReason = '' },
+            @{ Scenario = 'safety_denied';                         ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'safety-denied' },
+            @{ Scenario = 'confirm_timeout';                       ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'confirm-timeout' },
+            @{ Scenario = 'timeout_result_confirm_timeout';        ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'confirm-timeout' },
+            @{ Scenario = 'timeout_result_confirm_timeout_conflict'; ExpectedClass = 'uncertain_timeout';    ExpectedOk = $false; ExpectedReason = 'in-flight-tool-interrupted' },
+            @{ Scenario = 'stale_context';                         ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'stale-context' },
+            @{ Scenario = 'no_ledger_e_confirm_timeout';           ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'confirm-timeout' },
+            @{ Scenario = 'no_ledger_e_stale_ref';                 ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'stale-context' },
+            @{ Scenario = 'no_ledger_e_blocked';                   ExpectedClass = 'safety_terminal';        ExpectedOk = $false; ExpectedReason = 'safety-denied' },
+            @{ Scenario = 'dispatch_timeout';                      ExpectedClass = 'uncertain_timeout';      ExpectedOk = $false; ExpectedReason = 'dispatch-timeout' },
+            @{ Scenario = 'in_flight_interrupted';                 ExpectedClass = 'uncertain_timeout';      ExpectedOk = $false; ExpectedReason = 'in-flight-tool-interrupted' },
+            @{ Scenario = 'mcp_transport_failure';                 ExpectedClass = 'uncertain_timeout';      ExpectedOk = $false; ExpectedReason = 'mcp-transport-failure' },
+            @{ Scenario = 'preflight_fail';                        ExpectedClass = 'failed';                 ExpectedOk = $false; ExpectedReason = 'preflight' },
+            @{ Scenario = 'verify_fail';                           ExpectedClass = 'failed';                 ExpectedOk = $false; ExpectedReason = 'verify-fail' },
+            @{ Scenario = 'paused_login_wall';                     ExpectedClass = 'failed';                 ExpectedOk = $false; ExpectedReason = 'precondition-paused' }
         )
 
         foreach ($case in $matrix) {
@@ -562,6 +608,10 @@ exit $exitCode
             Assert-True ([string]::IsNullOrEmpty($calls[0].confirm)) "场景 $($case.Scenario) 严禁调用 -Confirm"
             Assert-True (-not (Test-Path -LiteralPath $calls[0].task_file)) "场景 $($case.Scenario) 必须在 finally 清理临时任务卡"
 
+            Assert-True ($res.slug -match '^wc-send-text-landscape-\d{8}-\d{6}-[0-9a-f]{12}$') "slug 必须含同秒唯一短随机后缀：$($res.slug)"
+            if ($case.ExpectedClass -ceq 'confirmed_and_verified') {
+                Assert-True ($res.user_guidance.Contains('已由设备端 ConfirmOverlay 批准并完成本地发送后界面核对（不代表已核实对端查收）', [StringComparison]::Ordinal)) "confirmed_and_verified 口径必须明确不代表对端查收：$($res.user_guidance)"
+            }
             if ($case.ExpectedClass -ceq 'uncertain_timeout') {
                 Assert-True ($res.user_guidance.Contains('结果未知', [StringComparison]::Ordinal) -and
                     $res.user_guidance.Contains('严禁自动重发', [StringComparison]::Ordinal) -and
@@ -586,6 +636,49 @@ exit $exitCode
         Assert-True ($cliTimeoutText.Contains('outcome_class=uncertain_timeout', [StringComparison]::Ordinal) -and
             $cliTimeoutText.Contains('现场核对微信聊天记录', [StringComparison]::Ordinal)) 'uncertain_timeout CLI 输出应含明确警示'
         Assert-True (-not $cliTimeoutText.Contains('超时退出码验证', [StringComparison]::Ordinal)) '失败退出时 CLI 同样不得泄露消息明文'
+
+        # 直调 Resolve-WeChatControlledOutcome 校验 result=timeout + 输出行 fail_reason: confirm-timeout
+        $directConfirmTo = Resolve-WeChatControlledOutcome `
+            -DispatchResult 'timeout' `
+            -FailReason '' `
+            -Note 'executor=gateway' `
+            -DispatchText "───── 派单结果：timeout ─────`nfail_reason: confirm-timeout`n" `
+            -ExitCode 1
+        Assert-True ((-not $directConfirmTo.Ok) -and $directConfirmTo.OutcomeClass -ceq 'safety_terminal' -and $directConfirmTo.FailReason -ceq 'confirm-timeout') 'result=timeout 且输出含 fail_reason: confirm-timeout 且无冲突时必须归入 safety_terminal'
+    }
+
+    Test-Case 'ledger_strict_unique_slug_prevents_cross_dispatch_claim_and_fails_closed_on_duplicate' {
+        # 1) 并发写入其他 slug 的 success 行时，本单绝不跨单误领他人台账行
+        Reset-MockState -Scenario 'foreign_slug_only_ledger'
+        $resForeign = Invoke-WeChatControlledWorkflow `
+            -RepoRoot $repoRoot `
+            -Action 'send-text' `
+            -Message '防跨单误领测试' `
+            -DispatchScriptPath $mockDispatch `
+            -LedgerPath $ledgerFile `
+            -LockPath (Join-Path $scratch 'ledger-foreign.lock')
+        Assert-True (-not $resForeign.ok) '存在他单 success 台账行时，本单失败绝不得被误判成功'
+        Assert-True ($resForeign.outcome_class -ceq 'failed' -and $resForeign.fail_reason -ceq 'verify-fail') "应回退本单输出判为 failed/verify-fail，实际：$($resForeign.outcome_class)/$($resForeign.fail_reason)"
+        Assert-True ($resForeign.trace_file -cne 'foreign-success.jsonl') '绝不得认领他单 trace_file'
+        Assert-True ($resForeign.dur_s -ne 999) '绝不得认领他单 dur_s'
+
+        # 2) 台账中同 slug 出现多条重复行（即使都写 success），必须 fail-closed 归为 uncertain_timeout(ledger-ambiguous)
+        Reset-MockState -Scenario 'duplicate_same_slug_ledger'
+        $resDup = Invoke-WeChatControlledWorkflow `
+            -RepoRoot $repoRoot `
+            -Action 'send-text' `
+            -Message '同slug重复歧义测试' `
+            -DispatchScriptPath $mockDispatch `
+            -LedgerPath $ledgerFile `
+            -LockPath (Join-Path $scratch 'ledger-dup.lock')
+        Assert-True (-not $resDup.ok) '同 slug 多行歧义时绝不得返回 ok=true'
+        Assert-True ($resDup.outcome_class -ceq 'uncertain_timeout') "同 slug 多行歧义应归类为 uncertain_timeout，实际：$($resDup.outcome_class)"
+        Assert-True ($resDup.fail_reason -ceq 'ledger-ambiguous') "fail_reason 应为 ledger-ambiguous，实际：$($resDup.fail_reason)"
+        Assert-True ($resDup.note.Contains('ledger-ambiguous(count=2)', [StringComparison]::Ordinal)) "note 应记录歧义数量：$($resDup.note)"
+        Assert-True ($resDup.user_guidance.Contains('结果未知', [StringComparison]::Ordinal) -and
+            $resDup.user_guidance.Contains('严禁自动重发', [StringComparison]::Ordinal) -and
+            $resDup.user_guidance.Contains('现场核对微信聊天记录', [StringComparison]::Ordinal)) "歧义指引必须提示现场核对且严禁重发：$($resDup.user_guidance)"
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 1) '台账歧义时仍必须零重试'
     }
 
     Test-Case 'dry_run_creates_no_lock_cleans_temp_file_and_integrates_real_dispatch_without_plaintext_leak' {

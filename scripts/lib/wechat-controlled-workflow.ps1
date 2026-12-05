@@ -421,7 +421,8 @@ function Resolve-WeChatControlledOutcome {
         [AllowEmptyString()][string]$Note = '',
         [AllowEmptyString()][string]$DispatchText = '',
         [int]$ExitCode = 0,
-        [switch]$DryRun
+        [switch]$DryRun,
+        [switch]$LedgerAmbiguous
     )
 
     $resultNorm = if ([string]::IsNullOrWhiteSpace($DispatchResult)) { '' } else { $DispatchResult.Trim().ToLowerInvariant() }
@@ -446,29 +447,55 @@ function Resolve-WeChatControlledOutcome {
         }
     }
 
-    $hasUncertainSignal = (
-        $resultNorm -ceq 'timeout' -or
+    # 0) 台账同 slug 多条重复记录（归因歧义）：fail-closed 绝不判定成功，按结果未知要求现场核对
+    if ($LedgerAmbiguous -or $reasonNorm -ceq 'ledger-ambiguous') {
+        return [pscustomobject]@{
+            Ok           = $false
+            OutcomeClass = 'uncertain_timeout'
+            FailReason   = 'ledger-ambiguous'
+            UserGuidance = '结果未知（ledger-ambiguous）：台账中同一 slug 存在多条重复记录导致归因歧义，无法确认微信实际发送状态；严禁自动重发或补点，请立即在设备上现场核对微信聊天记录！'
+        }
+    }
+
+    $hasHardUncertainConflict = (
         $reasonNorm -in @('dispatch-timeout', 'in-flight-tool-interrupted', 'mcp-transport-failure', 'tool-timeout') -or
         $noteSafe -match '(?i)\b(in-flight-tool-interrupted|mcp-transport-failure)\b' -or
         $textSafe -match '(?m)^fail_reason:\s*(dispatch-timeout|in-flight-tool-interrupted|mcp-transport-failure|tool-timeout)\b' -or
         $textSafe -match '(?m)^note:.*\b(in-flight-tool-interrupted|mcp-transport-failure)\b'
     )
+    $hasExplicitConfirmTimeout = (
+        $reasonNorm -ceq 'confirm-timeout' -or
+        $textSafe -match '(?m)^fail_reason:\s*confirm-timeout\b'
+    )
 
-    # 仅在退出码 0、结果明确为 success 且无失败/中断信号时才认定 confirmed_and_verified
+    # 仅在退出码 0、结果明确为 success 且无失败/中断/确认超时信号时才认定 confirmed_and_verified
     if ($ExitCode -eq 0 -and
         $resultNorm -ceq 'success' -and
         [string]::IsNullOrWhiteSpace($reasonNorm) -and
-        -not $hasUncertainSignal -and
+        -not $hasHardUncertainConflict -and
+        -not $hasExplicitConfirmTimeout -and
         $noteSafe -notmatch '(?i)\b(gateway-tool-failure|unauthorized-mcp-server|brain-output-limit)\b') {
         return [pscustomobject]@{
             Ok           = $true
             OutcomeClass = 'confirmed_and_verified'
             FailReason   = ''
-            UserGuidance = '已由现场设备端 ConfirmOverlay 确认并完成发送后核对。'
+            UserGuidance = '已由设备端 ConfirmOverlay 批准并完成本地发送后界面核对（不代表已核实对端查收）。'
         }
     }
 
-    # 1) 发送后超时或传输中断：结果未知，严禁自动重发
+    # 1) 显式 confirm-timeout 且无派单超时/传输中断冲突：即使 result 写作 timeout 也归入 safety_terminal（确认过期未放行）
+    if ($hasExplicitConfirmTimeout -and -not $hasHardUncertainConflict) {
+        return [pscustomobject]@{
+            Ok           = $false
+            OutcomeClass = 'safety_terminal'
+            FailReason   = 'confirm-timeout'
+            UserGuidance = '已命中安全终态（confirm-timeout）：设备端 ConfirmOverlay 确认超时未放行，已终止且严禁自动重试或绕过确认。'
+        }
+    }
+
+    $hasUncertainSignal = ($resultNorm -ceq 'timeout' -or $hasHardUncertainConflict)
+
+    # 2) 发送后超时或传输中断：结果未知，严禁自动重发
     if ($hasUncertainSignal) {
         $uncertainReasons = @('dispatch-timeout', 'in-flight-tool-interrupted', 'mcp-transport-failure', 'tool-timeout')
         $resolvedReason = if ($reasonNorm -in $uncertainReasons) {
@@ -623,7 +650,8 @@ function Invoke-WeChatControlledWorkflow {
     $renderedTask = Render-WeChatControlledTaskContent -Request $request -TemplateDir $templateDir
 
     $runStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $slug = "wc-$($request.Action)-$($request.Mode)-$runStamp"
+    $shortNonce = [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $slug = "wc-$($request.Action)-$($request.Mode)-$runStamp-$shortNonce"
     $pwshPath = (Get-Process -Id $PID).Path
     $secretRecipient = if ($request.IsSelfRecipient) { '' } else { $request.Recipient }
 
@@ -652,7 +680,6 @@ function Invoke-WeChatControlledWorkflow {
 
     try {
         New-Item -ItemType Directory -Force -Path $checksDir | Out-Null
-        $shortNonce = [guid]::NewGuid().ToString('N').Substring(0, 12)
         $tempTaskPath = Join-Path $checksDir ("wechat-controlled-{0}-{1}-{2}.md" -f $request.Action, $PID, $shortNonce)
         [IO.File]::WriteAllText($tempTaskPath, $renderedTask + "`n", [Text.UTF8Encoding]::new($false))
 
@@ -680,12 +707,20 @@ function Invoke-WeChatControlledWorkflow {
         $dispatchText = ($dispatchLines -join "`n")
 
         $matchedRow = $null
+        $ledgerAmbiguous = $false
+        $ledgerAmbiguityNote = ''
         if (-not $DryRun) {
             [object[]]$afterRows = @(Read-WeChatLedgerRows -Path $resolvedLedger)
             if ($afterRows.Count -gt $beforeCount) {
                 [object[]]$newRows = @($afterRows[$beforeCount..($afterRows.Count - 1)])
                 [object[]]$bySlug = @($newRows | Where-Object { (Get-WeChatRowProp $_ 'slug') -ceq $slug })
-                $matchedRow = if ($bySlug.Count -gt 0) { $bySlug[$bySlug.Count - 1] } else { $newRows[$newRows.Count - 1] }
+                if ($bySlug.Count -eq 1) {
+                    $matchedRow = $bySlug[0]
+                }
+                elseif ($bySlug.Count -gt 1) {
+                    $ledgerAmbiguous = $true
+                    $ledgerAmbiguityNote = "ledger-ambiguous(count=$($bySlug.Count))"
+                }
             }
         }
 
@@ -739,13 +774,18 @@ function Invoke-WeChatControlledWorkflow {
             }
         }
 
+        if ($ledgerAmbiguous) {
+            $rawNote = if ([string]::IsNullOrWhiteSpace($rawNote)) { $ledgerAmbiguityNote } else { "$rawNote | $ledgerAmbiguityNote" }
+        }
+
         $outcome = Resolve-WeChatControlledOutcome `
             -DispatchResult $dispatchResult `
             -FailReason $rawFailReason `
             -Note $rawNote `
             -DispatchText $dispatchText `
             -ExitCode $dispatchExit `
-            -DryRun:$DryRun
+            -DryRun:$DryRun `
+            -LedgerAmbiguous:$ledgerAmbiguous
 
         $safeNote = ConvertTo-WeChatDesensitizedText `
             -Text $rawNote `
