@@ -1,4 +1,4 @@
-#Requires -Version 7.5
+﻿#Requires -Version 7.5
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -53,6 +53,8 @@ param(
     [string]$Slug,
     [int]$TimeoutMin = 8,
     [string]$Model = '',
+    [string]$Serial = '',
+    [int]$LocalPort = 0,
     [string]$Confirm = '',
     [switch]$DryRun
 )
@@ -77,6 +79,8 @@ $callRecord = [ordered]@{
     task_file     = $TaskFile
     timeout_min   = $TimeoutMin
     model         = $Model
+    serial        = $Serial
+    local_port    = $LocalPort
     confirm       = $Confirm
     dry_run       = [bool]$DryRun
     captured_copy = $capturedCopy
@@ -791,6 +795,45 @@ exit $exitCode
         }
         Assert-True (-not ($libText -match '(?m)^\s*\.\s+.*run-daily-readonly')) '微信受控库不得 dot-source 只读编排器'
         Assert-True (-not ($entryText -match '(?m)^\s*\.\s+.*run-daily-readonly')) '微信受控入口不得 dot-source 只读编排器'
+    }
+
+    Test-Case 'serial_and_local_port_passthrough_validation_and_ip_redaction' {
+        Reset-MockState -Scenario 'confirmed_success'
+        $badLock = Join-Path $scratch 'wc-9c-bad.lock'
+
+        # 1) 非法 -Serial / -LocalPort 在建锁与调用 dispatch 前拒绝
+        Assert-Throws {
+            Invoke-WeChatControlledWorkflow -RepoRoot $repoRoot -Action 'send-text' -Message '测试' `
+                -Serial '' -DryRun -DispatchScriptPath $mockDispatch -LedgerPath $ledgerFile -LockPath $badLock
+        } '不能为空或空白'
+        Assert-Throws {
+            Invoke-WeChatControlledWorkflow -RepoRoot $repoRoot -Action 'send-text' -Message '测试' `
+                -LocalPort 80 -DryRun -DispatchScriptPath $mockDispatch -LedgerPath $ledgerFile -LockPath $badLock
+        } '1024\.\.65535'
+        Assert-True (-not (Test-Path -LiteralPath $badLock)) '非法参数拒绝前不得建锁'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '非法参数拒绝前不得调 dispatch'
+
+        # 2) DryRun 与真实 dispatch.ps1 -DryRun 透传 -Serial / -LocalPort
+        $resMockPass = Invoke-WeChatControlledWorkflow -RepoRoot $repoRoot -Action 'send-text' -Message '透传测试' `
+            -Serial '192.168.1.50:37123' -LocalPort 18848 -DryRun `
+            -DispatchScriptPath $mockDispatch -LedgerPath $ledgerFile -LockPath $badLock
+        Assert-True ($resMockPass.ok -and $resMockPass.dry_run) 'Mock DryRun 透传应成功'
+        $calls9c = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($calls9c.Count -eq 1 -and $calls9c[0].serial -ceq '192.168.1.50:37123' -and $calls9c[0].local_port -eq 18848) '微信工作流必须透传 -Serial 与 -LocalPort'
+
+        $cliPassOut = & $pwshPath -NoProfile -File $entryScriptPath -Action 'send-text' -Message 'CLI透传测试' `
+            -Serial '192.168.1.50:37123' -LocalPort 18848 -DryRun -LockPath $badLock 2>&1
+        Assert-True ($LASTEXITCODE -eq 0) "真实 dispatch -DryRun 透传失败：$($cliPassOut | Out-String)"
+        $cliPassText = ($cliPassOut | Out-String)
+        Assert-True ($cliPassText.Contains('outcome_class=dry_run', [StringComparison]::Ordinal)) '真实 dispatch -DryRun 应输出 outcome_class=dry_run'
+        Assert-True (-not (Test-Path -LiteralPath $badLock)) '真实 dispatch DryRun 不得创建锁文件'
+        Assert-True (-not $cliPassText.Contains('192.168.1.50', [StringComparison]::Ordinal)) 'DryRun 输出不得泄露原始局域网 IP'
+
+        # 3) ConvertTo-WeChatDesensitizedText 脱敏 IPv4:port
+        $redactedIp = ConvertTo-WeChatDesensitizedText -Text '连接设备 192.168.1.50:37123 失败，备用 10.0.0.8:5555'
+        Assert-True (-not $redactedIp.Contains('192.168.1.50', [StringComparison]::Ordinal) -and
+            -not $redactedIp.Contains('10.0.0.8', [StringComparison]::Ordinal) -and
+            $redactedIp.Contains('<wireless-endpoint>', [StringComparison]::Ordinal)) "IPv4:port 脱敏失败：$redactedIp"
     }
 
     Write-Host "run wechat controlled offline: $passed passed, 0 failed"

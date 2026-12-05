@@ -35,6 +35,10 @@ $savedEnv = @{
     BG_A11Y_LIST          = $env:BG_A11Y_LIST
     BG_A11Y_BOUND         = $env:BG_A11Y_BOUND
     BG_A11Y_CRASHED       = $env:BG_A11Y_CRASHED
+    BG_ADB_DEVICES_MODE   = $env:BG_ADB_DEVICES_MODE
+    BG_RO_SERIALNO        = $env:BG_RO_SERIALNO
+    BG_RO_SERIALNO_FAIL   = $env:BG_RO_SERIALNO_FAIL
+    ADB_SERVER_SOCKET     = $env:ADB_SERVER_SOCKET
 }
 
 try {
@@ -48,9 +52,33 @@ try {
 setlocal EnableExtensions
 >>"%BG_ADB_LOG%" echo %*
 
+if /I "%~1"=="devices" goto :do_devices
+if "%~1"=="-s" (
+  if "%~2"=="" exit /b 9
+  shift
+  shift
+)
+
 if "%~1"=="get-state" goto :do_get_state
+if "%~1"=="get-serialno" goto :do_get_serialno
 if "%~1"=="shell" goto :do_shell
 goto :unsupported
+
+:do_devices
+if /I "%BG_ADB_DEVICES_MODE%"=="error" exit /b 1
+echo List of devices attached
+if /I "%BG_ADB_DEVICES_MODE%"=="empty" exit /b 0
+if /I "%BG_ADB_DEVICES_MODE%"=="multiple" (
+  echo FAKE-USB-01	device
+  echo 192.168.1.50:37123	device
+  exit /b 0
+)
+if "%BG_ADB_STATE%"=="" (
+  echo FAKE-USB-01	device
+  exit /b 0
+)
+echo FAKE-USB-01	%BG_ADB_STATE%
+exit /b 0
 
 :do_get_state
 if "%BG_ADB_STATE%"=="" (
@@ -61,7 +89,24 @@ echo %BG_ADB_STATE%
 if "%BG_ADB_STATE%"=="device" exit /b 0
 exit /b 1
 
+:do_get_serialno
+if "%BG_RO_SERIALNO%"=="" (
+  echo FAKE-USB-01
+) else (
+  echo %BG_RO_SERIALNO%
+)
+exit /b 0
+
 :do_shell
+if "%~2"=="getprop" if "%~3"=="ro.serialno" (
+  if "%BG_RO_SERIALNO_FAIL%"=="1" exit /b 1
+  if "%BG_RO_SERIALNO%"=="" (
+    echo PA2553-HW-SERIAL
+  ) else (
+    echo %BG_RO_SERIALNO%
+  )
+  exit /b 0
+)
 if "%~2"=="input" exit /b 0
 if "%~2"=="dumpsys" if "%~3"=="activity" if "%~4"=="services" goto :do_dumpsys_svc
 if "%~2"=="am" if "%~3"=="start" goto :do_am_start
@@ -139,6 +184,10 @@ exit /b 9
         $env:BG_A11Y_LIST = ''
         $env:BG_A11Y_BOUND = '1'
         $env:BG_A11Y_CRASHED = '0'
+        $env:BG_ADB_DEVICES_MODE = ''
+        $env:BG_RO_SERIALNO = ''
+        $env:BG_RO_SERIALNO_FAIL = '0'
+        $env:ADB_SERVER_SOCKET = ''
         Set-Content -LiteralPath $svcFile -Value $SvcState -NoNewline -Encoding ascii
         Remove-Item -LiteralPath $adbLog, $mainFlag -Force -ErrorAction SilentlyContinue
     }
@@ -211,6 +260,41 @@ exit /b 9
         $env:BG_KEEP_ABSENT = '1'
         $resTimeout = Invoke-GatewayColdStartBootstrap -AdbCommand $adbCmd -SettleDelayMs 0 -TimeoutSec 1
         Assert-True (-not $resTimeout.Ok -and $resTimeout.Status -ceq 'start_timeout') '服务未进入 foreground 应报 start_timeout'
+    }
+
+    Test-Case 'multi_device_fails_fast_without_serial_and_explicit_wireless_serial_propagates_safely' {
+        Reset-FakeAdbState 'foreground'
+        $env:BG_ADB_DEVICES_MODE = 'multiple'
+        $resMulti = Invoke-GatewayColdStartBootstrap -AdbCommand $adbCmd -SettleDelayMs 0
+        Assert-True (-not $resMulti.Ok -and $resMulti.Status -ceq 'multiple_devices') "多机未指定 -Serial 应返回 multiple_devices，实际：$($resMulti.Status)"
+        $logMulti = Get-Content -LiteralPath $adbLog -Raw
+        Assert-True ($logMulti -notmatch '\bshell\b') '多机 fail-fast 不得执行任何 shell 调用'
+
+        # 显式传入无线 IP:port -Serial 应全部透传 -s，且 JSON 不泄露原始 IP
+        Reset-FakeAdbState 'foreground'
+        $env:BG_ADB_DEVICES_MODE = 'multiple'
+        $env:BG_RO_SERIALNO = 'PA2553-WIFI-HW'
+        $cliWireless = & $pwshPath -NoProfile -File $scriptPath -AdbCommand $adbCmd -Serial '192.168.1.50:37123' -SettleDelayMs 0 -Json 2>&1
+        Assert-True ($LASTEXITCODE -eq 0) "显式无线 -Serial 应成功：$($cliWireless | Out-String)"
+        $jsonWireless = ($cliWireless | Out-String)
+        Assert-True (-not $jsonWireless.Contains('192.168.1.50', [StringComparison]::Ordinal)) 'bootstrap JSON 不得包含原始局域网 IP'
+        $objWireless = $jsonWireless | ConvertFrom-Json -Depth 6
+        Assert-True ($objWireless.Ok -and $objWireless.serial -ceq '<wireless-endpoint>' -and $objWireless.hardware_serial -ceq 'PA2553-WIFI-HW' -and $objWireless.transport_type -ceq 'wireless') '无线 bootstrap 返回身份字段不符'
+        $logLines = @(Get-Content -LiteralPath $adbLog | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        Assert-True ($logLines.Count -ge 4) '应执行多条带 -s 的 adb 命令'
+        foreach ($line in $logLines) {
+            Assert-True ($line.StartsWith('-s 192.168.1.50:37123 ', [StringComparison]::Ordinal)) "所有 adb 命令必须携带 -s 192.168.1.50:37123，实际：$line"
+        }
+
+        # 显式空 -Serial 与非回环 ADB_SERVER_SOCKET 拒绝
+        $emptyErr = $null
+        try { Invoke-GatewayColdStartBootstrap -AdbCommand $adbCmd -Serial '' | Out-Null } catch { $emptyErr = $_ }
+        Assert-True ($null -ne $emptyErr) '显式空 -Serial 必须抛异常拒绝'
+
+        $env:ADB_SERVER_SOCKET = 'tcp:192.168.1.99:5037'
+        $sockErr = $null
+        try { Invoke-GatewayColdStartBootstrap -AdbCommand $adbCmd -Serial 'FAKE-USB-01' | Out-Null } catch { $sockErr = $_ }
+        Assert-True ($null -ne $sockErr) '非回环 ADB_SERVER_SOCKET 必须 fail-closed'
     }
 
     Write-Host "bootstrap gateway offline: $passed passed, 0 failed"

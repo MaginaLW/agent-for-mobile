@@ -1,4 +1,4 @@
-#Requires -Version 7.5
+﻿#Requires -Version 7.5
 <#
 一键日常只读任务编排器。
 
@@ -28,6 +28,8 @@ param(
     [bool]$ReturnHomeBetweenTasks = $true,
     [bool]$ManageGatewayLifecycle = $true,
     [string]$AdbCommand = 'adb',
+    [string]$Serial = '',
+    [ValidateRange(0, 65535)][int]$LocalPort = 0,
     [string]$BatchLockPath = '',
     [switch]$FailFast,
     [switch]$DryRun,
@@ -39,6 +41,7 @@ param(
     [switch]$JsonSummary
 )
 
+$SerialWasExplicit = $PSBoundParameters.ContainsKey('Serial')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -270,21 +273,21 @@ function Get-DailyReadonlySuites {
 function Stop-DailyBatchOwnedGatewayService {
     param(
         [string]$AdbCommand = 'adb',
+        [AllowEmptyString()][string]$Serial = '',
         [int]$TimeoutSec = 3
     )
 
-    $global:LASTEXITCODE = 0
     try {
-        & $AdbCommand shell run-as dev.magina.gateway am stopservice --user 0 -n dev.magina.gateway/.GatewayService 2>&1 | Out-Null
+        [void](Invoke-GatewayAdbCommand -AdbCommand $AdbCommand -Serial $Serial `
+            -Arguments @('shell', 'run-as', 'dev.magina.gateway', 'am', 'stopservice', '--user', '0', '-n', 'dev.magina.gateway/.GatewayService'))
     }
     catch {
     }
-    $global:LASTEXITCODE = 0
 
     $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Max(0, $TimeoutSec))
     $state = 'unknown'
     while ($true) {
-        $state = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand
+        $state = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand -Serial $Serial
         if ($state -ceq 'absent') { break }
         if ([DateTime]::UtcNow -ge $deadline) { break }
         Start-Sleep -Milliseconds 250
@@ -580,6 +583,9 @@ function Invoke-DailyReadonlyOrchestration {
         [bool]$ReturnHomeBetweenTasks = $true,
         [bool]$ManageGatewayLifecycle = $true,
         [string]$AdbCommand = 'adb',
+        [AllowEmptyString()][string]$Serial = '',
+        [switch]$HasExplicitSerial,
+        [ValidateRange(0, 65535)][int]$LocalPort = 0,
         [string]$BatchLockPath = '',
         [switch]$FailFast,
         [switch]$DryRun,
@@ -590,6 +596,16 @@ function Invoke-DailyReadonlyOrchestration {
         [string]$SummaryDir = '',
         [switch]$JsonSummary
     )
+
+    if ($PSBoundParameters.ContainsKey('Serial') -and -not $PSBoundParameters.ContainsKey('HasExplicitSerial')) {
+        $HasExplicitSerial = $true
+    }
+    if ($HasExplicitSerial -or -not [string]::IsNullOrEmpty($Serial)) {
+        $Serial = Assert-GatewayValidSerial -Serial $Serial
+    }
+    if ($LocalPort -ne 0 -and ($LocalPort -lt 1024 -or $LocalPort -gt 65535)) {
+        throw "本地转发端口（-LocalPort）必须在 1024..65535 范围内（实际：$LocalPort）。"
+    }
 
     $pwshPath = (Get-Process -Id $PID).Path
     $resolvedDispatch = if ([string]::IsNullOrWhiteSpace($DispatchScriptPath)) {
@@ -663,10 +679,20 @@ function Invoke-DailyReadonlyOrchestration {
         }
     }
 
+    $resolvedSerial = ''
     try {
+        if (-not $DryRun) {
+            Assert-GatewayLocalAdbServer
+            $deviceTarget = Resolve-GatewayAdbDeviceTarget -AdbCommand $AdbCommand -Serial $Serial -HasExplicitSerial:$HasExplicitSerial
+            if (-not $deviceTarget.Ok) {
+                throw $deviceTarget.Message
+            }
+            $resolvedSerial = $deviceTarget.Serial
+        }
+
         $prewarmFailed = $false
         if (-not $DryRun -and $ManageGatewayLifecycle) {
-            $bootArgs = @('-NoProfile', '-File', $resolvedBootstrap, '-Json')
+            $bootArgs = @('-NoProfile', '-File', $resolvedBootstrap, '-Json', '-Serial', $resolvedSerial)
             if ($ReturnHomeBetweenTasks) {
                 $bootArgs += '-ReturnHome'
             }
@@ -761,6 +787,15 @@ function Invoke-DailyReadonlyOrchestration {
                 '-Slug', $batchSlug,
                 '-TimeoutMin', "$TimeoutMin"
             )
+            if (-not [string]::IsNullOrWhiteSpace($resolvedSerial)) {
+                $dispatchScriptArgs += @('-Serial', $resolvedSerial)
+            }
+            elseif ($DryRun -and $HasExplicitSerial) {
+                $dispatchScriptArgs += @('-Serial', $Serial)
+            }
+            if ($LocalPort -gt 0) {
+                $dispatchScriptArgs += @('-LocalPort', "$LocalPort")
+            }
             if (-not [string]::IsNullOrWhiteSpace($Model)) {
                 $dispatchScriptArgs += @('-Model', $Model)
             }
@@ -959,7 +994,7 @@ function Invoke-DailyReadonlyOrchestration {
                 else {
                     $bootstrapInvoked = $true
                     $global:LASTEXITCODE = 0
-                    $bootLines = @(& $pwshPath -NoProfile -File $resolvedBootstrap -ReturnHome -Json 2>&1 | ForEach-Object { "$_" })
+                    $bootLines = @(& $pwshPath -NoProfile -File $resolvedBootstrap -Serial $resolvedSerial -ReturnHome -Json 2>&1 | ForEach-Object { "$_" })
                     $bootExit = $LASTEXITCODE
                     $bootText = ($bootLines -join "`n").Trim()
                     $bootParsed = ConvertFrom-DailyBootstrapResult -BootText $bootText -ExitCode $bootExit
@@ -1016,6 +1051,15 @@ function Invoke-DailyReadonlyOrchestration {
                 '-Slug', $slug,
                 '-TimeoutMin', "$TimeoutMin"
             )
+            if (-not [string]::IsNullOrWhiteSpace($resolvedSerial)) {
+                $dispatchScriptArgs += @('-Serial', $resolvedSerial)
+            }
+            elseif ($DryRun -and $HasExplicitSerial) {
+                $dispatchScriptArgs += @('-Serial', $Serial)
+            }
+            if ($LocalPort -gt 0) {
+                $dispatchScriptArgs += @('-LocalPort', "$LocalPort")
+            }
             if (-not [string]::IsNullOrWhiteSpace($Model)) {
                 $dispatchScriptArgs += @('-Model', $Model)
             }
@@ -1133,7 +1177,7 @@ function Invoke-DailyReadonlyOrchestration {
     finally {
         if ($batchOwnedGatewayService) {
             try {
-                $stopRes = Stop-DailyBatchOwnedGatewayService -AdbCommand $AdbCommand
+                $stopRes = Stop-DailyBatchOwnedGatewayService -AdbCommand $AdbCommand -Serial $resolvedSerial
                 $batchOwnedGatewayService = $false
                 if ($stopRes.Stopped) {
                     $gatewayLifecycle = 'cold_started_and_stopped'
@@ -1245,6 +1289,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         -ReturnHomeBetweenTasks $ReturnHomeBetweenTasks `
         -ManageGatewayLifecycle $ManageGatewayLifecycle `
         -AdbCommand $AdbCommand `
+        -Serial $Serial `
+        -HasExplicitSerial:$SerialWasExplicit `
+        -LocalPort $LocalPort `
         -BatchLockPath $BatchLockPath `
         -FailFast:$FailFast `
         -DryRun:$DryRun `

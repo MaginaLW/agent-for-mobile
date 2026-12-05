@@ -1,4 +1,4 @@
-#Requires -Version 7.5
+﻿#Requires -Version 7.5
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -40,6 +40,8 @@ $savedEnv = @{
     RDR_MOCK_ADB_LOG       = $env:RDR_MOCK_ADB_LOG
     RDR_MOCK_ADB_STATE     = $env:RDR_MOCK_ADB_STATE
     RDR_MOCK_CAPTURE_DIR   = $env:RDR_MOCK_CAPTURE_DIR
+    RDR_MOCK_ADB_MULTI     = $env:RDR_MOCK_ADB_MULTI
+    RDR_MOCK_RO_SERIALNO   = $env:RDR_MOCK_RO_SERIALNO
 }
 
 try {
@@ -59,10 +61,43 @@ try {
 setlocal EnableExtensions
 >>"%RDR_MOCK_ADB_LOG%" echo %*
 
+if /I "%~1"=="devices" goto :do_devices
+if "%~1"=="-s" (
+  if "%~2"=="" exit /b 9
+  shift
+  shift
+)
+
+if "%~1"=="get-state" (
+  echo device
+  exit /b 0
+)
+if "%~1"=="get-serialno" (
+  echo FAKE-DAILY-01
+  exit /b 0
+)
 if "%~1"=="shell" goto :do_shell
 goto :unsupported
 
+:do_devices
+echo List of devices attached
+if "%RDR_MOCK_ADB_MULTI%"=="1" (
+  echo FAKE-DAILY-01	device
+  echo FAKE-DAILY-02	device
+  exit /b 0
+)
+echo FAKE-DAILY-01	device
+exit /b 0
+
 :do_shell
+if "%~2"=="getprop" if "%~3"=="ro.serialno" (
+  if "%RDR_MOCK_RO_SERIALNO%"=="" (
+    echo PA2553-HW-DAILY
+  ) else (
+    echo %RDR_MOCK_RO_SERIALNO%
+  )
+  exit /b 0
+)
 if "%~2"=="dumpsys" if "%~3"=="activity" if "%~4"=="services" goto :do_dumpsys_svc
 if "%~2"=="run-as" if "%~3"=="dev.magina.gateway" if "%~4"=="am" if "%~5"=="stopservice" goto :do_stopservice
 goto :unsupported
@@ -96,6 +131,8 @@ param(
     [string]$Slug,
     [int]$TimeoutMin = 15,
     [string]$Model = '',
+    [string]$Serial = '',
+    [int]$LocalPort = 0,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -118,6 +155,8 @@ $callRecord = [ordered]@{
     task_file = $TaskFile
     timeout_min = $TimeoutMin
     model = $Model
+    serial = $Serial
+    local_port = $LocalPort
     dry_run = [bool]$DryRun
     captured_copy = $capturedCopy
 } | ConvertTo-Json -Compress
@@ -308,6 +347,7 @@ exit $exitCode
 
     $mockBootstrapBody = @'
 param(
+    [string]$Serial = '',
     [switch]$ReturnHome,
     [switch]$Json
 )
@@ -317,6 +357,7 @@ Set-StrictMode -Version 3.0
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $rec = [ordered]@{
+    serial = $Serial
     return_home = [bool]$ReturnHome
     json = [bool]$Json
 } | ConvertTo-Json -Compress
@@ -384,6 +425,8 @@ exit 0
         $env:RDR_MOCK_ADB_LOG = $adbLog
         $env:RDR_MOCK_ADB_STATE = $adbStateFile
         $env:RDR_MOCK_CAPTURE_DIR = $captureDir
+        $env:RDR_MOCK_ADB_MULTI = '0'
+        $env:RDR_MOCK_RO_SERIALNO = ''
         Set-Content -LiteralPath $adbStateFile -Value $InitialSvcState -NoNewline -Encoding ascii
         Remove-Item -LiteralPath $ledgerFile, $dispatchLog, $bootstrapLog, $adbLog -Force -ErrorAction SilentlyContinue
         Get-ChildItem -LiteralPath $captureDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -447,6 +490,7 @@ exit 0
         $summaryDir = Join-Path $scratch 'summary-morning'
         $cliOut = & $pwshPath -NoProfile -File $scriptPath `
             -Suite 'morning' `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -494,6 +538,7 @@ exit 0
             -Tasks @('filemanager', 'notes') `
             -ReturnHomeBetweenTasks:$false `
             -ManageGatewayLifecycle:$false `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -508,6 +553,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('filemanager', 'notes') `
             -ManageGatewayLifecycle:$false `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -522,6 +568,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('weather', 'weather') `
             -ManageGatewayLifecycle:$false `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -541,6 +588,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('xhs', 'bili') `
             -Keyword '京都红叶' `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -566,6 +614,7 @@ exit 0
             -Tasks @('xhs', 'bili') `
             -Keyword '大阪美食' `
             -FailFast `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -591,6 +640,7 @@ exit 0
         $run = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('weather', 'clock', 'calendar') `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -610,6 +660,7 @@ exit 0
         $summarySafety = Join-Path $scratch 'summary-safety'
         $cliOut1 = & $pwshPath -NoProfile -File $scriptPath `
             -Tasks 'weather,filemanager,notes,clock' `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -627,6 +678,7 @@ exit 0
         $runPerm = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('notifications', 'weather', 'calendar') `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -642,6 +694,7 @@ exit 0
         $runPermFb = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('notifications', 'weather') `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -659,6 +712,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('weather', 'clock', 'calendar') `
             -FailFast `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -674,6 +728,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('taobao', 'jd') `
             -FailFast `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -688,6 +743,7 @@ exit 0
         $runNoFp = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('settings', 'weather') `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -703,6 +759,7 @@ exit 0
             -Tasks @('weather', 'clock', 'calendar') `
             -ManageGatewayLifecycle:$false `
             -FailFast `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -1215,6 +1272,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Suite 'search' `
             -Keyword $targetKeyword `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -1299,6 +1357,63 @@ exit 0
         Assert-True (-not (Test-Path -LiteralPath $summarySearchDry)) 'DryRun 不得写出简报目录'
         $leftoverSearch = @(Get-ChildItem -LiteralPath $checksDir -Filter 'daily-*.md' -ErrorAction SilentlyContinue)
         Assert-True ($leftoverSearch.Count -eq 0) 'search 编排后 .checks 不得残留 daily-*.md 临时文件'
+    }
+
+    Test-Case 'serial_and_local_port_validation_multi_device_fail_fast_and_passthrough' {
+        # 1) 显式空 -Serial 与越界 -LocalPort 拒绝且无副作用
+        Reset-MockState
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('settings') -Serial '' -DryRun `
+                -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile -SummaryDir (Join-Path $scratch 'summary-9c-bad-serial')
+        } '不能为空或空白'
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('settings') -LocalPort 80 -DryRun `
+                -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile -SummaryDir (Join-Path $scratch 'summary-9c-bad-port')
+        } '1024\.\.65535'
+
+        # 2) DryRun 保持零 adb 调用并透传 -Serial / -LocalPort
+        $drySummary = Join-Path $scratch 'summary-9c-dry'
+        $dryRun = Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('settings') `
+            -Serial '192.168.1.50:37123' -LocalPort 18848 -DryRun `
+            -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile -SummaryDir $drySummary
+        Assert-True $dryRun.Ok 'DryRun 透传 -Serial/-LocalPort 应成功'
+        Assert-True (-not (Test-Path -LiteralPath $adbLog)) 'DryRun 严禁调用 adb'
+        $dryDispatches = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dryDispatches.Count -eq 1 -and $dryDispatches[0].serial -ceq '192.168.1.50:37123' -and $dryDispatches[0].local_port -eq 18848) 'DryRun 必须透传 -Serial 与 -LocalPort'
+
+        # 3) 多机未传 -Serial 时立即 fail-fast（零 bootstrap/dispatch/shell 调用）
+        Reset-MockState
+        $env:RDR_MOCK_ADB_MULTI = '1'
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('settings', 'weather') `
+                -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile -SummaryDir (Join-Path $scratch 'summary-9c-multi')
+        } '显式传入 -Serial'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) '多机 fail-fast 前不得调用 bootstrap'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '多机 fail-fast 前不得调用 dispatch'
+        $multiAdbLines = @(Get-Content -LiteralPath $adbLog -Encoding ascii)
+        Assert-True ($multiAdbLines.Count -eq 1 -and $multiAdbLines[0].Trim() -ceq 'devices') '多机 fail-fast 只能调用一次 adb devices'
+
+        # 4) 显式无线 -Serial + -LocalPort 18848 在冷启批次下全程透传给 bootstrap/dispatch/stopservice
+        Reset-MockState -Scenario 'all_success' -BootCold $true -InitialSvcState 'absent'
+        $env:RDR_MOCK_ADB_MULTI = '1'
+        $summary9c = Join-Path $scratch 'summary-9c-wireless'
+        $run9c = Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('weather', 'calendar') `
+            -Serial '192.168.1.50:37123' -LocalPort 18848 `
+            -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile -SummaryDir $summary9c
+        Assert-True ($run9c.Ok -and $run9c.GatewayLifecycle -ceq 'cold_started_and_stopped') "无线批次生命周期异常：$($run9c.GatewayLifecycle)"
+        foreach ($bootCall in @(Read-JsonlLog $bootstrapLog)) {
+            Assert-True ($bootCall.serial -ceq '192.168.1.50:37123') "bootstrap 必须收到 -Serial 192.168.1.50:37123，实际：$($bootCall.serial)"
+        }
+        foreach ($dispCall in @(Read-JsonlLog $dispatchLog)) {
+            Assert-True ($dispCall.serial -ceq '192.168.1.50:37123' -and $dispCall.local_port -eq 18848) 'dispatch 必须收到 -Serial 与 -LocalPort 18848'
+        }
+        $adb9cLines = @(Get-Content -LiteralPath $adbLog -Encoding ascii)
+        Assert-True (@($adb9cLines | Where-Object { $_ -match '^-s 192\.168\.1\.50:37123 .*am stopservice' }).Count -eq 1) 'Stop-DailyBatchOwnedGatewayService 必须带 -s 192.168.1.50:37123'
     }
 
     Write-Host "run daily readonly offline: $passed passed, 0 failed"

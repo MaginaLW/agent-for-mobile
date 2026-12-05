@@ -1,4 +1,4 @@
-#Requires -Version 7.5
+﻿#Requires -Version 7.5
 <#
 微信受控快捷工作流入口（严格独立于 scripts/run-daily-readonly.ps1）。
 
@@ -30,12 +30,15 @@ param(
     [ValidateRange(1, 60)]
     [int]$TimeoutMin = 8,
     [string]$Model = '',
+    [string]$Serial = '',
+    [ValidateRange(0, 65535)][int]$LocalPort = 0,
     [string]$DispatchScriptPath = '',
     [string]$LedgerPath = '',
     [string]$LockPath = '',
     [switch]$DryRun
 )
 
+$SerialWasExplicit = $PSBoundParameters.ContainsKey('Serial')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -54,6 +57,9 @@ $run = Invoke-WeChatControlledWorkflow `
     -Album $Album `
     -TimeoutMin $TimeoutMin `
     -Model $Model `
+    -Serial $Serial `
+    -HasExplicitSerial:$SerialWasExplicit `
+    -LocalPort $LocalPort `
     -DispatchScriptPath $DispatchScriptPath `
     -LedgerPath $LedgerPath `
     -LockPath $LockPath `

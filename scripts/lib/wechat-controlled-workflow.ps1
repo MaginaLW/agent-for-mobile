@@ -1,4 +1,4 @@
-#Requires -Version 7.5
+﻿#Requires -Version 7.5
 <#
 微信受控快捷工作流纯函数库与受控编排核心。
 
@@ -13,6 +13,10 @@
 
 $script:WeChatSelfRecipient = '文件传输助手'
 Set-StrictMode -Version 3.0
+
+if (-not (Get-Command Assert-GatewayValidSerial -CommandType Function -ErrorAction SilentlyContinue)) {
+    . (Join-Path $PSScriptRoot 'dispatch-profile.ps1')
+}
 
 function ConvertTo-WeChatDesensitizedText {
     param(
@@ -65,6 +69,8 @@ function ConvertTo-WeChatDesensitizedText {
         $clean = $clean.Replace($SecretRecipient, $recipientTag)
     }
 
+    # 脱敏无线 ADB 局域网 IPv4:port
+    $clean = [regex]::Replace($clean, '(?<![0-9.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}:\d{1,5}(?!\d)', '<wireless-endpoint>')
     # 脱敏 Bearer 凭据与 32 位裸 hex token
     $clean = [regex]::Replace($clean, '(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}', 'Bearer <redacted>')
     $clean = [regex]::Replace($clean, '(?<![0-9A-Za-z_])[0-9a-fA-F]{32}(?![0-9A-Za-z_])', '<redacted-hex>')
@@ -612,11 +618,24 @@ function Invoke-WeChatControlledWorkflow {
         [ValidateRange(1, 60)]
         [int]$TimeoutMin = 8,
         [string]$Model = '',
+        [AllowEmptyString()][string]$Serial = '',
+        [switch]$HasExplicitSerial,
+        [ValidateRange(0, 65535)][int]$LocalPort = 0,
         [string]$DispatchScriptPath = '',
         [string]$LedgerPath = '',
         [string]$LockPath = '',
         [switch]$DryRun
     )
+
+    if ($PSBoundParameters.ContainsKey('Serial') -and -not $PSBoundParameters.ContainsKey('HasExplicitSerial')) {
+        $HasExplicitSerial = $true
+    }
+    if ($HasExplicitSerial -or -not [string]::IsNullOrEmpty($Serial)) {
+        $Serial = Assert-GatewayValidSerial -Serial $Serial
+    }
+    if ($LocalPort -ne 0 -and ($LocalPort -lt 1024 -or $LocalPort -gt 65535)) {
+        throw "本地转发端口（-LocalPort）必须在 1024..65535 范围内（实际：$LocalPort）。"
+    }
 
     # 1) 在任何锁创建、临时文件写入或外部调用前完成参数校验、防注入与内存渲染
     $request = Resolve-WeChatControlledRequest `
@@ -688,6 +707,12 @@ function Invoke-WeChatControlledWorkflow {
             '-Slug', $slug,
             '-TimeoutMin', "$($request.TimeoutMin)"
         )
+        if ($HasExplicitSerial) {
+            $dispatchArgs += @('-Serial', $Serial)
+        }
+        if ($LocalPort -gt 0) {
+            $dispatchArgs += @('-LocalPort', "$LocalPort")
+        }
         if (-not [string]::IsNullOrWhiteSpace($Model)) {
             $dispatchArgs += @('-Model', $Model)
         }
