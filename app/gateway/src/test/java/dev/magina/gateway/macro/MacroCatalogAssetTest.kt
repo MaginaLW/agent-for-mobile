@@ -119,14 +119,13 @@ class MacroCatalogAssetTest {
         assertEquals("", biliFeed.verified)
         assertTrue(biliFeed.readonly)
         assertTrue(biliFeed.params.isEmpty())
-        assertEquals(9, biliFeed.steps.size)
+        assertEquals(8, biliFeed.steps.size)
         assertEquals(
             listOf(
                 "check_foreground",
                 "launch_bili",
                 "wait_bili_foreground",
                 "wait_bili_settle",
-                "observe_push_prompt",
                 "find_dismiss_push_prompt",
                 "dismiss_push_prompt",
                 "wait_after_dismiss_settle",
@@ -139,11 +138,6 @@ class MacroCatalogAssetTest {
         assertTrue(biliSettle.optional)
         assertEquals("idle", biliSettle.argsTemplate.optString("condition"))
         assertEquals(3500, biliSettle.argsTemplate.optInt("timeout_ms"))
-        val biliObserve = biliFeed.steps.first { it.id == "observe_push_prompt" }
-        assertTrue(biliObserve.optional)
-        assertEquals("text_appears", biliObserve.argsTemplate.optString("condition"))
-        assertEquals("暂不开启", biliObserve.argsTemplate.optString("text"))
-        assertEquals(1500, biliObserve.argsTemplate.optInt("timeout_ms"))
         val biliAfterDismissSettle = biliFeed.steps.first { it.id == "wait_after_dismiss_settle" }
         assertTrue(biliAfterDismissSettle.optional)
         assertEquals("idle", biliAfterDismissSettle.argsTemplate.optString("condition"))

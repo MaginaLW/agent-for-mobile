@@ -5,9 +5,9 @@
 
 ## 1. 下一轮任务安排
 
-### 阶段 8A 与阶段 8B-1（离线实施中，待 PA2553 复测）
+### 阶段 8A 与阶段 8B-1（Wave 1 已上机实测，待 Wave 2 重装复测 `bili_readonly_feed_prepare` v2）
 
-- **宏时序收口与 `bili_readonly_feed_prepare` v2**：收紧 `MacroSpec` / `MacroEngine` 的 `optional` 静态解析与运行期双白名单（`ui_find` 仅豁免 `E_NOT_FOUND`；`wait_for(idle|text_appears)` 仅豁免 `channel="a11y"` 且 `extra.timeout_kind="condition_timeout"` 的 `E_TIMEOUT`；`vision_error`、`wait_for(app_foreground)`、写工具与全部 `SAFETY_TERMINAL_ERROR_CODES` 绝不豁免，且禁止与 `capture_as_final_snapshot: true` 共存）；`bili_readonly_feed_prepare` 升至 `v2`（9 步链路，`verified` 复位为 `""` 待 PA2553 复测后转正；全仓 20 枚前置宏中 18 枚保持已转正，`jd_readonly_prepare` 保持 `""`）。
+- **宏时序收口与 `bili_readonly_feed_prepare` v2**：收紧 `MacroSpec` / `MacroEngine` 的 `optional` 静态解析与运行期双白名单（`ui_find` 仅豁免 `E_NOT_FOUND`；`wait_for(idle|text_appears)` 仅豁免 `channel="a11y"` 且 `extra.timeout_kind="condition_timeout"` 的 `E_TIMEOUT`；`vision_error`、`wait_for(app_foreground)`、写工具与全部 `SAFETY_TERMINAL_ERROR_CODES` 绝不豁免，且禁止与 `capture_as_final_snapshot: true` 共存）；`GatewayA11yService.screenTexts()` 在 `!fgSparse()` 时清零残留 `lastVisionSenseError`；`bili_readonly_feed_prepare` 升至 `v2`（8 步链路，`verified` 复位为 `""` 待 PA2553 Wave 2 复测后转正；全仓 20 枚前置宏中 18 枚保持已转正，`jd_readonly_prepare` 保持 `""`）。Wave 1 实测记录见 [12-05 阶段 8A/8B-1 验收](runs/2026-12-05-PA2553-阶段8A与8B1真机验收.md)。
 - **台账阶段与窗口聚合（`scripts/report-ledger.ps1`）**：新增 `-ByStage`、`-RecentDays` 与 `-JsonSummary`（保留原有 `Get-LedgerTaskCategory` 口径不变）。
 - **本地日常仪表盘与控制台审计当日统计条**：新增 `scripts/report-daily-dashboard.ps1`（只读聚合台账与脱敏日常简报、分离 batches 与 attempts、零凭据/零本机绝对路径/零原图，并纳入 `scripts/check.ps1` 第 15 项门禁）；网关控制台审计页新增当日统计条（只读脱敏展示，不放宽 `SafetyGate` / `ConfirmOverlay`）。
 

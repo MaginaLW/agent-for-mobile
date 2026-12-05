@@ -3,7 +3,7 @@
   "version": 2,
   "app": "哔哩哔哩",
   "expect_package": "tv.danmaku.bili",
-  "description": "深化只读前置宏：检查前台非系统拦截后拉起哔哩哔哩，等待列表初稳并短时观察是否出现「暂不开启」推送提示，若出现则安全具名点击关闭（未出现或观察超时时自动跳过），等待稳定后采集完整快照交回大脑阅读；严禁点击无标签图标或代登录。",
+  "description": "深化只读前置宏：检查前台非系统拦截后拉起哔哩哔哩，等待列表初稳（超时可安全跳过），若出现「暂不开启」推送提示则安全具名点击关闭（未出现时自动跳过），等待稳定后采集完整快照交回大脑阅读；严禁点击无标签图标或代登录。",
   "readonly": true,
   "verified": "",
   "params": {},
@@ -39,16 +39,6 @@
         "condition": "idle",
         "quiet_ms": 800,
         "timeout_ms": 3500
-      },
-      "optional": true
-    },
-    {
-      "id": "observe_push_prompt",
-      "tool": "wait_for",
-      "args": {
-        "condition": "text_appears",
-        "text": "暂不开启",
-        "timeout_ms": 1500
       },
       "optional": true
     },

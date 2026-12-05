@@ -940,7 +940,12 @@ class GatewayA11yService : AccessibilityService() {
     }
 
     /** 屏上全部文本：a11y 为主，前台树稀疏时并入 OCR（危险词上下文 / wait_for 文本条件的感知面）。 */
-    fun screenTexts(): List<String> = visibleTexts(withOcr = fgSparse())
+    fun screenTexts(): List<String> {
+        val sparse = fgSparse()
+        // 非稀疏页面纯走无障碍文本时清零前序瞬态加载帧遗留的视觉失败，避免后续 text_appears 误归因 vision_error。
+        if (!sparse) lastVisionSenseError = null
+        return visibleTexts(withOcr = sparse)
+    }
 
     /** 活动应用窗口 id（type=APPLICATION 且 active/focused；vivo 灵动岛等悬浮窗不算前台归属）。 */
     private fun appWindowId(): Int = applicationWindow()?.id ?: -1

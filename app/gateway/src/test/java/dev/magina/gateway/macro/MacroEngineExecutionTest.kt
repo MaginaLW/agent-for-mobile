@@ -597,7 +597,7 @@ class MacroEngineExecutionTest {
         }
         val clickedRes = clickEngine.run(JSONObject().put("name", "bili_readonly_feed_prepare").put("params", JSONObject()))
         assertEquals("completed", clickedRes.getString("status"))
-        assertEquals(9, clickedRes.getInt("steps_executed"))
+        assertEquals(8, clickedRes.getInt("steps_executed"))
         assertEquals(0, clickedRes.getJSONArray("skipped_steps").length())
         val biliFindArgs = clickCalls.first { it.first == "ui_find" }.second
         assertEquals("button", biliFindArgs.optString("role"))
@@ -805,7 +805,7 @@ class MacroEngineExecutionTest {
                 assertEquals(false, e.extra?.getBoolean("handoff_allowed"))
                 assertEquals("dismiss_push_prompt", e.extra?.getString("failed_step"))
                 assertEquals(
-                    listOf("foreground_app", "app_launch", "wait_for", "wait_for", "wait_for", "ui_find", "ui_action"),
+                    listOf("foreground_app", "app_launch", "wait_for", "wait_for", "ui_find", "ui_action"),
                     calls,
                 )
             }
@@ -1313,7 +1313,7 @@ class MacroEngineExecutionTest {
             }
         }
 
-        // 1) delayed prompt dismissed: settle condition_timeout skipped, observe succeeds, dismiss clicked, post-settle skipped
+        // 1) idle condition_timeout skipped cleanly while prompt dismissed and post-settle skipped
         val delayedRes = buildEngine { args ->
             when (args.optString("condition")) {
                 "app_foreground" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "ow-fg")
@@ -1327,13 +1327,12 @@ class MacroEngineExecutionTest {
                     ctx("tv.danmaku.bili"),
                     "ow-idle",
                 )
-                "text_appears" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "ow-obs")
                 else -> error("unexpected wait_for condition: $args")
             }
         }.run(JSONObject().put("name", "bili_readonly_feed_prepare").put("params", JSONObject()))
 
         assertEquals("completed", delayedRes.getString("status"))
-        assertEquals(9, delayedRes.getInt("steps_executed"))
+        assertEquals(8, delayedRes.getInt("steps_executed"))
         assertEquals(
             listOf("wait_bili_settle", "wait_after_dismiss_settle"),
             (0 until delayedRes.getJSONArray("skipped_steps").length()).map {
@@ -1345,11 +1344,49 @@ class MacroEngineExecutionTest {
         }
         assertFalse("wait_bili_settle" in completedIds)
         assertFalse("wait_after_dismiss_settle" in completedIds)
-        assertTrue("observe_push_prompt" in completedIds)
+        assertTrue("find_dismiss_push_prompt" in completedIds)
         assertTrue("dismiss_push_prompt" in completedIds)
         assertTrue("read_bili_snapshot" in completedIds)
 
-        // 2) vision_error, missing timeout_kind, and non-a11y channel must NOT be skipped
+        // 2) vision_error, missing timeout_kind, and non-a11y channel on optional wait_for(text_appears) must NOT be skipped
+        val textAppearsCatalog = MacroCatalog(
+            listOf(
+                JSONObject()
+                    .put("id", "inline_text_appears_optional")
+                    .put("version", 1)
+                    .put("app", "测试")
+                    .put("expect_package", "tv.danmaku.bili")
+                    .put("description", "inline optional text_appears contract")
+                    .put("readonly", true)
+                    .put("verified", "")
+                    .put("params", JSONObject())
+                    .put(
+                        "steps",
+                        JSONArray()
+                            .put(
+                                JSONObject()
+                                    .put("id", "observe_push_prompt")
+                                    .put("tool", "wait_for")
+                                    .put(
+                                        "args",
+                                        JSONObject()
+                                            .put("condition", "text_appears")
+                                            .put("text", "暂不开启")
+                                            .put("timeout_ms", 1500),
+                                    )
+                                    .put("optional", true),
+                            )
+                            .put(
+                                JSONObject()
+                                    .put("id", "read_snapshot")
+                                    .put("tool", "ui_snapshot")
+                                    .put("args", JSONObject().put("scope", "full"))
+                                    .put("capture_as_final_snapshot", true),
+                            ),
+                    ),
+            ),
+            isBlockedApp = { false },
+        )
         for (err in listOf(
             GatewayError(
                 ErrorCode.E_TIMEOUT,
@@ -1370,13 +1407,17 @@ class MacroEngineExecutionTest {
                 extra = JSONObject().put("condition", "text_appears").put("timeout_kind", "condition_timeout"),
             ),
         )) {
-            val handoffRes = buildEngine { args ->
-                when (args.optString("condition")) {
-                    "app_foreground", "idle" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "ow-ok")
-                    "text_appears" -> Envelope.err(err, ctx("tv.danmaku.bili"), "ow-err")
-                    else -> error("unexpected condition: $args")
+            val inlineEngine = MacroEngine(
+                catalog = textAppearsCatalog,
+                isBlockedApp = { false },
+                loginWallKeywordsForPackage = { emptyList() },
+            ) { tool, _ ->
+                when (tool) {
+                    "wait_for" -> Envelope.err(err, ctx("tv.danmaku.bili"), "ow-err")
+                    else -> error("unexpected tool after non-skippable error: $tool")
                 }
-            }.run(JSONObject().put("name", "bili_readonly_feed_prepare").put("params", JSONObject()))
+            }
+            val handoffRes = inlineEngine.run(JSONObject().put("name", "inline_text_appears_optional").put("params", JSONObject()))
 
             assertEquals("handoff_required", handoffRes.getString("status"))
             assertEquals("observe_push_prompt", handoffRes.getString("failed_step"))
