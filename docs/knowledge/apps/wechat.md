@@ -451,6 +451,9 @@ API 36 隔离实验随后验证了一种独立对应方式。实验输入法读�
 
 - **无公开「直达指定聊天」深链**；`weixin://dl/*` 多已失效——以 UI/分享通道为主。
 - **分享直达** ✅（2026-07-17）：`am start -n com.tencent.mm/.ui.tools.ShareImgUI -a android.intent.action.SEND -t image/* --eu android.intent.extra.STREAM content://media/external/images/media/<id> --grant-read-uri-permission` 拉起「选择聊天」页。
+- **PA2553 分享落地实测与 `MvvmContactListUI` OCR 选择坑（2026-12-05）**（[12-05 验收记录](../../runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md)）：
+  - 零发送探针（`stage7b-wechat-share-probe-20261205`，`27s success`）实测启动 `ShareImgUI` 后先闪过渡弹窗 `com.tencent.mm.ui.widget.dialog.u3`，约 `1.33s` 后稳定落地 **`com.tencent.mm.ui.mvvm.MvvmContactListUI`**（`title="选择聊天"`、`window_topology="single"`），已入库 `apps.json` `share_landing_activities["com.tencent.mm"]`；
+  - M0-4 复测（`stage7b-m04-wechat-screenshot-20261205`，`28s`）验证 `share_file` 精确返回 `verification_scope="activity"` 与 `landed_activity="com.tencent.mm.ui.mvvm.MvvmContactListUI"`；但新版 `MvvmContactListUI` 仅通过 OCR 识别到「文件传输助手」（`source="ocr"`, `role="text"`, `flags=""`, `bounds=[206,615,487,657]`, `confidence=0.5`），被通用站规「点击前须确认 `flags` 含 `C`」保守拦停（未选会话/未发图），后续须在站规或 M0-4 任务卡明确 `source="ocr"` 具名元素走坐标手势点击规则后补验发送闭环。
 - **ShareImgUI 选择页结构**（2026-07-19）：「最近转发」宫格 + 「最近聊天」列表（置顶群优先，文件传输助手不保证首屏）；搜索框/留言占位符深色模式下 OCR 漏识 ~40%（要重试）；点联系人行 → 「发送给:」确认弹窗（取消/发送/留言）。定位：find 短子串「文件传输」+ 手势翻页，或搜索框 IME 注入。
 - 通知 RemoteInput ⏳ 待补：需外部设备发消息、通知常驻时 `dumpsys notification --noredact`；预期阴性（国内版无直接回复）。
 
