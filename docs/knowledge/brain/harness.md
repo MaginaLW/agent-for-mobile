@@ -351,3 +351,8 @@ generic reader 与 helper 专属 strict reader 的数值规则不同（如合法
 - **现象**：每轮运行把原件、AVD 副本、候选 worktree 都留在 `.checks/<轮次>/`，到 11-15 累计约 77 GB，其中单轮最多 23 GB。
 - **做法**：运行结论写进文档后，删除对应轮次目录；保留 `gradle-home`、`android-user-home`、`t` 以及仍在使用的驱动脚本目录。
 - **坑**：Codex 沙箱账户创建的 `tmp/hsperfdata_*` 目录对当前用户只读，普通删除报 Access denied；不改 ACL 或提权，留给用户以管理员身份处理。
+
+## Gradle 8.9 离线缓存超 30 天触发 GC 淘汰（2026-12-05）
+
+- **适用条件**：保留 `--offline --dependency-verification=strict` 执行本地构建或 `scripts/check.ps1` 时，若目标 Gradle 用户目录缓存已超过 30 天未刷新（如建于 `2026-11-01` 的 `.checks/gradle-home` 在 `2026-12-05` 跑测），Gradle 8.9 默认缓存 GC 会淘汰 `caches/modules-2/files-2.1` 中过期依赖条目，导致配置或 AAR 元数据解析失败。
+- **有效做法**：严禁关闭或放宽 `--dependency-verification=strict`。先征得用户确认，对目标 Gradle 用户目录保持 `--dependency-verification=strict` 执行一次在线 Gradle 构建/测试（仅去掉 `--offline`）补齐缓存，再恢复 `scripts/check.ps1` 的 `--offline` 常态门禁。
