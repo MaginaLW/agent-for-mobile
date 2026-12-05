@@ -266,6 +266,50 @@ function Stop-DailyBatchOwnedGatewayService {
     }
 }
 
+function ConvertFrom-DailyBootstrapResult {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$BootText,
+        [int]$ExitCode = 0
+    )
+
+    $bootObj = $null
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($BootText)) {
+            $bootObj = $BootText | ConvertFrom-Json -Depth 6
+        }
+    }
+    catch {
+        $bootObj = $null
+    }
+
+    $hasObj = ($null -ne $bootObj -and $bootObj -isnot [string] -and $bootObj -isnot [System.Array])
+    $okProp = if ($hasObj) { $bootObj.PSObject.Properties['Ok'] } else { $null }
+    $coldProp = if ($hasObj) { $bootObj.PSObject.Properties['ColdStarted'] } else { $null }
+    $homeProp = if ($hasObj) { $bootObj.PSObject.Properties['ReturnedHome'] } else { $null }
+    $statusProp = if ($hasObj) { $bootObj.PSObject.Properties['Status'] } else { $null }
+
+    $hasOk = ($null -ne $okProp -and $null -ne $okProp.Value -and $okProp.Value -is [bool])
+    $okVal = if ($hasOk) { [bool]$okProp.Value } else { $false }
+    $coldVal = ($null -ne $coldProp -and $null -ne $coldProp.Value -and [bool]$coldProp.Value)
+    $homeVal = ($null -ne $homeProp -and $null -ne $homeProp.Value -and [bool]$homeProp.Value)
+    $statusVal = if ($null -ne $statusProp -and -not [string]::IsNullOrWhiteSpace([string]$statusProp.Value)) {
+        [string]$statusProp.Value
+    }
+    elseif ($hasObj -and -not $hasOk) {
+        'invalid-bootstrap-json'
+    }
+    else {
+        "exit-$ExitCode"
+    }
+
+    return [pscustomobject]@{
+        Ok           = ($ExitCode -eq 0 -and $hasOk -and $okVal)
+        ColdStarted  = $coldVal
+        ReturnedHome = $homeVal
+        Status       = $statusVal
+    }
+}
+
 function ConvertTo-DailyDesensitizedText {
     param(
         [AllowNull()][AllowEmptyString()][string]$Text,
@@ -687,7 +731,6 @@ function Invoke-DailyReadonlyOrchestration {
     $batchOwnedGatewayService = $false
     $gatewayLifecycle = if ($DryRun) { 'dry_run' } elseif (-not $ManageGatewayLifecycle) { 'managed_per_task' } else { 'pending' }
     $lockStream = $null
-    $lockAcquired = $false
 
     # 统计重复键，保证同批自定义任务即使重名也有唯一 slug
     $keyCounts = @{}
@@ -708,7 +751,6 @@ function Invoke-DailyReadonlyOrchestration {
                 [IO.FileAccess]::ReadWrite,
                 [IO.FileShare]::None
             )
-            $lockAcquired = $true
         }
         catch {
             throw "已有另一个日常只读编排批次正在运行（锁文件：$resolvedLockPath）：$($_.Exception.Message)"
@@ -726,20 +768,12 @@ function Invoke-DailyReadonlyOrchestration {
             $bootLines = @(& $pwshPath @bootArgs 2>&1 | ForEach-Object { "$_" })
             $bootExit = $LASTEXITCODE
             $bootText = ($bootLines -join "`n").Trim()
-            $bootObj = $null
-            try {
-                if (-not [string]::IsNullOrWhiteSpace($bootText)) {
-                    $bootObj = $bootText | ConvertFrom-Json -Depth 6
-                }
-            }
-            catch {
-                $bootObj = $null
-            }
-            if ($bootExit -eq 0 -and $null -ne $bootObj -and [bool]$bootObj.Ok) {
-                if ([bool]$bootObj.ColdStarted) {
+            $bootParsed = ConvertFrom-DailyBootstrapResult -BootText $bootText -ExitCode $bootExit
+            if ($bootParsed.Ok) {
+                if ($bootParsed.ColdStarted) {
                     $batchOwnedGatewayService = $true
                     $gatewayLifecycle = 'cold_started'
-                    if ([bool]$bootObj.ReturnedHome) {
+                    if ($bootParsed.ReturnedHome) {
                         $lastUiAppPackage = ''
                     }
                 }
@@ -749,10 +783,7 @@ function Invoke-DailyReadonlyOrchestration {
                 }
             }
             else {
-                $bootStatus = if ($null -ne $bootObj -and -not [string]::IsNullOrWhiteSpace([string]$bootObj.Status)) {
-                    [string]$bootObj.Status
-                }
-                else { "exit-$bootExit" }
+                $bootStatus = $bootParsed.Status
                 $shortCircuitReason = "batch-bootstrap-failed:$bootStatus"
                 $gatewayLifecycle = 'bootstrap_failed'
                 $prewarmFailed = $true
@@ -834,25 +865,14 @@ function Invoke-DailyReadonlyOrchestration {
                     $bootLines = @(& $pwshPath -NoProfile -File $resolvedBootstrap -ReturnHome -Json 2>&1 | ForEach-Object { "$_" })
                     $bootExit = $LASTEXITCODE
                     $bootText = ($bootLines -join "`n").Trim()
-                    $bootObj = $null
-                    try {
-                        if (-not [string]::IsNullOrWhiteSpace($bootText)) {
-                            $bootObj = $bootText | ConvertFrom-Json -Depth 6
-                        }
-                    }
-                    catch {
-                        $bootObj = $null
-                    }
-                    if ($bootExit -eq 0 -and $null -ne $bootObj -and [bool]$bootObj.Ok) {
-                        $returnedHome = [bool]$bootObj.ReturnedHome
-                        $bootstrapStatus = [string]$bootObj.Status
+                    $bootParsed = ConvertFrom-DailyBootstrapResult -BootText $bootText -ExitCode $bootExit
+                    if ($bootParsed.Ok) {
+                        $returnedHome = $bootParsed.ReturnedHome
+                        $bootstrapStatus = $bootParsed.Status
                         if ($returnedHome) { $lastUiAppPackage = '' }
                     }
                     else {
-                        $bootstrapStatus = if ($null -ne $bootObj -and -not [string]::IsNullOrWhiteSpace([string]$bootObj.Status)) {
-                            [string]$bootObj.Status
-                        }
-                        else { "exit-$bootExit" }
+                        $bootstrapStatus = $bootParsed.Status
                         Write-Warning "切换至 $($item.Key) 前调用 bootstrap-gateway.ps1 -ReturnHome 失败（$bootstrapStatus）。"
                         if ($FailFast) {
                             $shortCircuitReason = "bootstrap-fail:$($item.Key)($bootstrapStatus)"
@@ -1031,17 +1051,24 @@ function Invoke-DailyReadonlyOrchestration {
                 Write-Warning "批次清理 GatewayService 失败：$($_.Exception.Message)"
             }
         }
-        foreach ($tmp in $tempFiles) {
-            if (-not [string]::IsNullOrWhiteSpace($tmp) -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
-                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        try {
+            foreach ($tmp in $tempFiles) {
+                if (-not [string]::IsNullOrWhiteSpace($tmp) -and (Test-Path -LiteralPath $tmp -PathType Leaf)) {
+                    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                }
             }
         }
-        if ($null -ne $lockStream) {
-            try { $lockStream.Dispose() } catch {}
-            $lockStream = $null
+        catch {
         }
-        if ($lockAcquired -and -not [string]::IsNullOrWhiteSpace($resolvedLockPath) -and (Test-Path -LiteralPath $resolvedLockPath -PathType Leaf)) {
-            Remove-Item -LiteralPath $resolvedLockPath -Force -ErrorAction SilentlyContinue
+        try {
+            if ($null -ne $lockStream) {
+                $lockStream.Dispose()
+            }
+        }
+        catch {
+        }
+        finally {
+            $lockStream = $null
         }
     }
 

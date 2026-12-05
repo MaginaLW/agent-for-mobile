@@ -36,6 +36,7 @@ $savedEnv = @{
     RDR_MOCK_SCENARIO      = $env:RDR_MOCK_SCENARIO
     RDR_MOCK_BOOT_FAIL     = $env:RDR_MOCK_BOOT_FAIL
     RDR_MOCK_BOOT_COLD     = $env:RDR_MOCK_BOOT_COLD
+    RDR_MOCK_BOOT_MALFORMED = $env:RDR_MOCK_BOOT_MALFORMED
     RDR_MOCK_ADB_LOG       = $env:RDR_MOCK_ADB_LOG
     RDR_MOCK_ADB_STATE     = $env:RDR_MOCK_ADB_STATE
     RDR_MOCK_CAPTURE_DIR   = $env:RDR_MOCK_CAPTURE_DIR
@@ -262,6 +263,11 @@ $rec = [ordered]@{
 } | ConvertTo-Json -Compress
 Add-Content -LiteralPath $env:RDR_MOCK_BOOTSTRAP_LOG -Value $rec -Encoding utf8
 
+if ($env:RDR_MOCK_BOOT_MALFORMED -ceq '1') {
+    Write-Output '{"foo":1}'
+    exit 0
+}
+
 if ($env:RDR_MOCK_BOOT_FAIL -ceq '1') {
     $obj = [pscustomobject]@{
         Ok = $false
@@ -306,7 +312,8 @@ exit 0
         [string]$Scenario = 'all_success',
         [bool]$BootFail = $false,
         [bool]$BootCold = $false,
-        [string]$InitialSvcState = 'absent'
+        [string]$InitialSvcState = 'absent',
+        [bool]$BootMalformed = $false
     ) {
         $env:RDR_MOCK_LEDGER = $ledgerFile
         $env:RDR_MOCK_DISPATCH_LOG = $dispatchLog
@@ -314,6 +321,7 @@ exit 0
         $env:RDR_MOCK_SCENARIO = $Scenario
         $env:RDR_MOCK_BOOT_FAIL = if ($BootFail) { '1' } else { '0' }
         $env:RDR_MOCK_BOOT_COLD = if ($BootCold) { '1' } else { '0' }
+        $env:RDR_MOCK_BOOT_MALFORMED = if ($BootMalformed) { '1' } else { '0' }
         $env:RDR_MOCK_ADB_LOG = $adbLog
         $env:RDR_MOCK_ADB_STATE = $adbStateFile
         $env:RDR_MOCK_CAPTURE_DIR = $captureDir
@@ -775,7 +783,49 @@ exit 0
         }
         finally {
             $holderStream.Dispose()
-            Remove-Item -LiteralPath $customLock -Force -ErrorAction SilentlyContinue
+        }
+
+        # 持锁方释放后，编排完成后应释放句柄（保留锁文件）且调用方立即可重新独占获取该锁
+        Reset-MockState -Scenario 'all_success'
+        $runAfterLock = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('settings') `
+            -BatchLockPath $customLock `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryLock
+        Assert-True $runAfterLock.Ok '锁释放后批次应正常运行成功'
+        Assert-True (Test-Path -LiteralPath $customLock -PathType Leaf) '批锁文件应在磁盘保留，依赖 OS 独占句柄判锁而非删文件'
+        $reacquired = $null
+        try {
+            $reacquired = [IO.File]::Open($customLock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            Assert-True ($null -ne $reacquired) '编排完成后应可立即重新独占获取批锁'
+        }
+        finally {
+            if ($null -ne $reacquired) { $reacquired.Dispose() }
+        }
+    }
+
+    Test-Case 'batch_prewarm_malformed_json_fails_safely_under_strict_mode' {
+        Reset-MockState -Scenario 'all_success' -BootMalformed $true
+        $summaryMalformed = Join-Path $scratch 'summary-malformed-boot'
+        $runMalformed = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('settings', 'weather') `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryMalformed
+        Assert-True (-not $runMalformed.Ok) '畸形 bootstrap JSON 应安全判定失败而非抛 PropertyNotFoundException'
+        Assert-True ($runMalformed.GatewayLifecycle -ceq 'bootstrap_failed') "畸形 JSON 生命周期应为 bootstrap_failed，实际：$($runMalformed.GatewayLifecycle)"
+        Assert-True ($runMalformed.ShortCircuitReason -ceq 'batch-bootstrap-failed:invalid-bootstrap-json') "短路原因不符：$($runMalformed.ShortCircuitReason)"
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '畸形 bootstrap JSON 不得进入派单'
+        Assert-True ($runMalformed.Results.Count -eq 2) '所有计划项均应记录为 not_executed'
+        foreach ($r in $runMalformed.Results) {
+            Assert-True ($r.Result -ceq 'not_executed' -and $r.FailReason -ceq 'batch-bootstrap-failed') "预期 not_executed/batch-bootstrap-failed，实际 $($r.Result)/$($r.FailReason)"
         }
     }
 
