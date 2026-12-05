@@ -1,4 +1,4 @@
-#Requires -Version 7.5
+﻿#Requires -Version 7.5
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -321,7 +321,7 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'browser_readonly_prepare.json'      = '2026-11-29'
         'music_readonly_prepare.json'        = '2026-11-29'
         'douyin_readonly_prepare.json'       = '2026-11-29'
-        'bili_search_prepare.json'           = ''
+        'bili_search_prepare.json'           = '2026-12-06'
         'taobao_search_prepare.json'         = '2026-12-05'
     }
     foreach ($reqFile in @(

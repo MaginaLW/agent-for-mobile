@@ -7,8 +7,8 @@
 
 | 能力 | 状态 | 依据 |
 |---|---|---|
-| 网关 App（无障碍 + MCP + 宏 + 控制台） | `0.2.0-m3`（`versionCode=2`）；24 个 MCP 工具（L1 系统/技能/宏 12、L2 意图/分享 4、L3 只读通知 1、L4 UI/IME/`wait_for` 6、L6 受控原图 1）；4-Tab 原生只读自检控制台与审计当日统计条；全仓 19 项 aliases/`<queries>` 1:1 映射，**22 枚宏中 20 枚真机转正**（`taobao_search_prepare` 与 `taobao://s.taobao.com` 已于 2026-12-05 转正；`bili_search_prepare` 修正为 `Search Icon` 选择器待重装复测，`jd_readonly_prepare` 保持 `""`）；支持 `save_ref`、`skip_if_ref_missing`、`optional wait_for(idle\|text_appears)` 双白名单、同应用平行视界（跨应用/未知多窗 fail-closed）与 Ktor CIO 保活 | [M3 宏 spec](docs/specs/2026-11-24-M3-宏系统与技能包-design.md)、[设定对齐 spec](docs/specs/2026-11-16-网关与派单设定对齐-design.md)、[12-05 阶段 9A/9B 验收](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md) |
-| 派单、编排与观测（Codex CLI + gateway） | 入口 [dispatch.ps1](scripts/dispatch.ps1)（固定 `codex + gateway`，内建预检、非设置前台单次重绑、基线精确还原、传输取证与显式 `-Serial`/`-LocalPort`）；冷态显式起服 [bootstrap-gateway.ps1](scripts/bootstrap-gateway.ps1)；一键日常只读编排 [run-daily-readonly.ps1](scripts/run-daily-readonly.ps1)（20 项白名单、5 套餐含 `-Suite search`、`-SessionMode single-session` 单会话批跑、批锁、生命周期托管、`-JsonSummary`）；微信受控快捷工作流 [run-wechat-controlled.ps1](scripts/run-wechat-controlled.ps1)（独立于只读编排器，发文本/发图模板强制现场 `ConfirmOverlay`）；台账 [report-ledger.ps1](scripts/report-ledger.ps1) 与仪表盘 [report-daily-dashboard.ps1](scripts/report-daily-dashboard.ps1)（含未缓存 token 与失败三分层口径） | [执行 harness spec](docs/specs/2026-07-17-执行harness-design.md)、[12-05 阶段 9A/9B 验收](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)、[无线 ADB runbook](docs/runbooks/PA2553无线ADB接入.md) |
+| 网关 App（无障碍 + MCP + 宏 + 控制台） | `0.2.0-m3`（`versionCode=2`）；24 个 MCP 工具（L1 系统/技能/宏 12、L2 意图/分享 4、L3 只读通知 1、L4 UI/IME/`wait_for` 6、L6 受控原图 1）；4-Tab 原生只读自检控制台与审计当日统计条；全仓 19 项 aliases/`<queries>` 1:1 映射，**22 枚宏中 21 枚真机转正**（2026-12-05 `taobao_search_prepare` + `taobao://s.taobao.com` 转正，2026-12-06 `bili_search_prepare` `Search Icon` 转正，仅 `jd_readonly_prepare` 保持 `""`）；`OcrEngine.isSameRegionRect` 支持双跑嵌套框去重；支持 `save_ref`、`skip_if_ref_missing`、`optional wait_for(idle\|text_appears)` 双白名单、同应用平行视界与 Ktor CIO 保活 | [M3 宏 spec](docs/specs/2026-11-24-M3-宏系统与技能包-design.md)、[设定对齐 spec](docs/specs/2026-11-16-网关与派单设定对齐-design.md)、[12-05 阶段 9A/9B](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)、[12-06 阶段 9B/9C](docs/runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md) |
+| 派单、编排与观测（Codex CLI + gateway） | 入口 [dispatch.ps1](scripts/dispatch.ps1)（固定 `codex + gateway`，内建预检、非设置前台单次重绑、基线精确还原、传输取证与显式 `-Serial`/`-LocalPort`）；冷态显式起服 [bootstrap-gateway.ps1](scripts/bootstrap-gateway.ps1)；一键日常只读编排 [run-daily-readonly.ps1](scripts/run-daily-readonly.ps1)（20 项白名单、5 套餐含 `-Suite search`、`-SessionMode single-session` 单会话批跑、批锁、生命周期托管、`-JsonSummary`）；微信受控快捷工作流 [run-wechat-controlled.ps1](scripts/run-wechat-controlled.ps1)（独立于只读编排器，2026-12-06 PA2553 现场 `ConfirmOverlay` `confirmed_and_verified` 闭环）；台账 [report-ledger.ps1](scripts/report-ledger.ps1) 与仪表盘 [report-daily-dashboard.ps1](scripts/report-daily-dashboard.ps1) | [执行 harness spec](docs/specs/2026-07-17-执行harness-design.md)、[12-06 阶段 9B/9C](docs/runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md)、[无线 ADB runbook](docs/runbooks/PA2553无线ADB接入.md) |
 | 危险动作硬门与语义意图 | 发送/支付/删除/泛化确认/纯图标点击强制两段式：现场可见 `ConfirmOverlay`（90s 超时）是唯一批准来源，锁屏自动隐藏/解锁恢复；语义意图审批生产接线（300s 前台等待 / 360s TTL / 离场重建 / 伪造广播拦截）已闭环；PA2553 横屏微信三起点备稿投递（M0-2）与跨应用截图分享至「文件传输助手」（M0-4，`MvvmContactListUI` Activity 校验）均已真机全链验通 | [微信实测](docs/knowledge/apps/wechat.md)、[11-27 语义意图验收](docs/runs/2026-11-27-PA2553-阶段6B-1语义意图审批真机验收.md)、[12-05 M0-4 实测](docs/runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md) |
 | M1b 通知只读与后置边界 | `notifications_list`（`Level.R`）与 `notifications_readonly_digest` 宏已在 PA2553 完成未授权/授权/黑名单拦截/撤销全矩阵真机验收与转正；`notification_reply`、`ui_diff`、`app_stop`（Shizuku）维持下架未注册 | [能力现状](docs/knowledge/android/m1b-capabilities.md)、[11-28 阶段 6B-3a 验收](docs/runs/2026-11-28-PA2553-阶段6B-3a通知只读通道真机验收.md) |
 
@@ -19,10 +19,9 @@
 
 ## 卡在哪与已知边界
 
-- **结构性瓶颈（阶段 9 收口中）**：
-  1. 阶段 9A `morning` 单会话降本与阶段 9C 无线 ADB（含多机 fail-fast、`-LocalPort 18848`、断连 fail-closed 与零 IP 泄漏）均已真机闭环；
-  2. 22 枚宏中 **20 枚已转正**（`taobao_search_prepare` + `taobao://s.taobao.com` 已转正；`bili_search_prepare` `Search Icon` 选择器待重装复测）；
-  3. 微信受控 `send-text` 首轮实测暴露 `OcrEngine` 双跑包含框 `IoU=0.485 / containment=1.00` 触发唯一命中门禁安全止损（零重试、零泄漏），已在 `OcrEngine.isSameRegionRect` 离线修复待重装 APK 复测。
+- **结构性瓶颈（阶段 9 已收口）**：
+  1. 阶段 9A `morning` 单会话降本（`-75%` 派单 / `-45.2%` 耗时 / `-70.0%` 未缓存）、阶段 9B（`taobao_search_prepare` + `taobao://s.taobao.com` + `bili_search_prepare` 转正至 **21/22 枚宏**，及 `run-wechat-controlled.ps1` 现场 `ConfirmOverlay` `confirmed_and_verified`）与阶段 9C（USB 与无线 ADB 4/4 真机验收）均已闭环；
+  2. 当前按需尾项仅余无线调试深度休眠重连长时观测，及原定阶段 10 按需能力。
 - **ROM 与页面边界（已归因，非阻断）**：
   - `com.android.settings` 前台会触发 `com.vivo.safecenter` 撤销无障碍，状态与通知只读一律走 L1/L3 API-first（[vivo 记录](docs/knowledge/android/vivo-originos.md)）；
   - `com.android.filemanager` 留置前台再切独立 App 会触发 `window_id_mismatch`，切离须返回桌面或冷启（[系统内置App.md](docs/knowledge/apps/系统内置App.md)）；
@@ -31,10 +30,7 @@
 
 ## 下一步
 
-1. **阶段 9A（P0，PA2553 A/B 实测闭环）**：`-Suite morning -SessionMode single-session` 实测 `46s`（`-45.2%`）/ `162,786 in_tok`（`-22.5%`）/ `25,314 uncached`（`-70.0%`），已写入 [cost.md](docs/knowledge/brain/cost.md) 与 [阶段 9A/9B 验收](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)。
-2. **阶段 9B（P1，部分转正 + 两项待重装复测）**：`taobao_search_prepare` 与 `taobao://s.taobao.com` 已 2/2 实测转正（`2026-12-05`），`-Suite search` 3/3 `success`（`141s`）；`bili_search_prepare`（`Search Icon`）与 `run-wechat-controlled.ps1`（已于 2026-12-06 实测注入读回并通过 `OcrEngine.isSameRegionRect` 修复绿钮双框去重，见 [12-06 验收](docs/runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md)）待同批重装新版 APK 复测。
-3. **阶段 9C（P2，USB + 无线 ADB 真机验收通过）**：全链路显式 `-Serial` + 独立 `-LocalPort 18848` 已先后通过 PA2553 USB（`29s`）与无线 ADB 四项核心验收（连接/USB 共存、多机 `multiple_devices` fail-fast、无线 `-LocalPort 18848` `20s success` 零 IP 泄漏、断连 `device_unavailable` fail-closed）；无线休眠长时重连按需后续观测。
-4. **按需尾项与远期（阶段 10 / 暂缓）**：其余 4 个摸底未注册内置 App、低频弹窗自然复现、横屏左窗→冷启单笔连跑、标准竖屏 P0、PC 定时早报与离线 trace 宏草案均按需后置；`notification_reply` / `ui_diff` / `app_stop` 维持下架。
+1. **阶段 10（按需远期，防过度建设）**：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace 离线宏草案脚本、Tailscale 跨网只读评估；以及无线调试休眠长时重连稳定性、其余 4 个摸底未注册内置 App、低频弹窗自然复现、横屏左窗→冷启单笔连跑与标准竖屏 P0（`notification_reply` / `ui_diff` / `app_stop` 维持下架）。
 
 ## 已闭环阶段索引
 
@@ -46,6 +42,7 @@
 | 阶段 6A / 6B-1 / 6B-2（[PR #93](https://github.com/MaginaLW/agent-for-mobile/pull/93)） | 4-Tab 控制台冷启与现场目视、语义意图审批 + 锁屏隐藏真机全量验证、7 枚内置 App 只读宏转正 | [11-27 6A+6B2](docs/runs/2026-11-27-PA2553-阶段6A冷启与6B-2系统内置App真机验收.md) · [11-27 6B1](docs/runs/2026-11-27-PA2553-阶段6B-1语义意图审批真机验收.md) |
 | 阶段 6B-3a / 6B-3b（[PR #95](https://github.com/MaginaLW/agent-for-mobile/pull/95), [#96](https://github.com/MaginaLW/agent-for-mobile/pull/96)） | `notifications_list`（R）全矩阵验收、新增 4 枚内置 App + 通知摘要 + 抖音 6 步宏转正、`run-daily-readonly.ps1` 上线 | [11-28 6B3a](docs/runs/2026-11-28-PA2553-阶段6B-3a通知只读通道真机验收.md) · [11-29 6B3b](docs/runs/2026-11-29-PA2553-阶段6B-3b与抖音只读扩展及日常编排验收.md) |
 | 阶段 7A / 7B（[PR #97](https://github.com/MaginaLW/agent-for-mobile/pull/97)） | 日常编排批锁与生命周期托管、Codex 0.171 双块解包、`finishShareResult`、微信分享 `MvvmContactListUI` 与 M0-4 现场发图闭环 | [12-05 7A+7B](docs/runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md) |
+| 阶段 9A / 9B / 9C（[PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99)） | `-SessionMode single-session` 单会话降本 A/B、淘宝/B 站搜索宏与 `taobao://s.taobao.com` 转正（21/22 宏）、微信受控快捷工作流（`OcrEngine` 双框去重 + 现场 `ConfirmOverlay` 闭环）、全链路 `-Serial`/`-LocalPort` 与无线 ADB 4/4 真机验收 | [12-05 9A/9B](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md) · [12-06 9B/9C](docs/runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md) |
 | 阶段 8A / 8B-1（[PR #98](https://github.com/MaginaLW/agent-for-mobile/pull/98)） | `optional wait_for(idle\|text_appears)` 双白名单、`screenTexts()` 非稀疏清零、`bili_readonly_feed_prepare` v2 转正、本地仪表盘与控制台日统计条 | [12-05 8A/8B1](docs/runs/2026-12-05-PA2553-阶段8A与8B1真机验收.md) |
 
 ## 已放弃或暂停
@@ -61,4 +58,4 @@
 | M1 自研网关 | 完成核心与日常闭环（PA2553 日常只读、`notifications_list`、M0-4 微信截图分享、`.transport-health.json` 归因均已实机闭环） |
 | M1-T 平板 | 完成横屏主链（同应用平行视界、横屏微信三起点 + 备稿 + `ConfirmOverlay` 发送投递闭环；标准竖屏 P0 按需暂缓） |
 | M2 大脑上机 | 取消 |
-| M3 宏、入口、技能包 | 主体落地（19 项 aliases/`<queries>`、22 枚宏中 20 枚真机转正、淘宝搜索深链转正、9A 单会话 A/B 实测闭环；9C USB 与无线 ADB 核心验收全绿，OcrEngine 双框去重与 B 站搜索宏待同批重装复测） |
+| M3 宏、入口、技能包 | 阶段 9 全线闭环（19 项 aliases/`<queries>`、22 枚宏中 21 枚真机转正、淘宝/B 站搜索与微信受控 `send-text` 实测闭环、9A 单会话 A/B 与 9C USB/无线 ADB 验收通过） |
