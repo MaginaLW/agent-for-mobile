@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 <#
 手机执行 harness · 派单 wrapper
 设计：docs/specs/2026-07-17-执行harness-design.md（§4–§7）
@@ -928,14 +928,34 @@ try {
             $landscapeDevice = @{ AdbPath = $adb.Source; Serial = $effectiveLandscapeSerial }
             # 现有派单预检和收尾调用同一固定序列号；即使中途换线也不会落到另一台设备。
             function Invoke-LandscapeAdb {
-                if ($args.Count -ge 2 -and [string]$args[0] -ceq '-s') {
-                    if ([string]$args[1] -cne $landscapeDevice.Serial) {
+                $globalSelectFlags = @('-s', '-t', '-H', '-P', '-L', '-d', '-e')
+                $rawArgs = @($args | ForEach-Object { [string]$_ })
+                $startIdx = 0
+                if ($rawArgs.Count -ge 1 -and $rawArgs[0] -ceq '-s') {
+                    if ($rawArgs.Count -lt 2 -or [string]$rawArgs[1] -cne $landscapeDevice.Serial) {
                         throw "横屏就位拒绝跨设备 ADB 调用。"
                     }
-                    & $landscapeDevice.AdbPath @args
+                    $startIdx = 2
+                }
+                elseif ($rawArgs.Count -ge 1 -and (($globalSelectFlags -ccontains $rawArgs[0]) -or ($rawArgs[0] -cmatch '\A-[stHPLde].+'))) {
+                    throw "横屏就位拒绝额外 ADB 全局目标/服务选项：$($rawArgs[0])"
+                }
+
+                for ($i = $startIdx; $i -lt $rawArgs.Count; $i++) {
+                    $tok = $rawArgs[$i]
+                    if (($globalSelectFlags -ccontains $tok) -or ($tok -cmatch '\A-[stHPLde].+') -or $tok -ceq '--one-device' -or $tok.StartsWith('--one-device=', [StringComparison]::Ordinal)) {
+                        throw "横屏就位拒绝额外 ADB 全局目标/服务选项：$tok"
+                    }
+                    if (-not $tok.StartsWith('-', [StringComparison]::Ordinal)) {
+                        break
+                    }
+                }
+
+                if ($startIdx -eq 2) {
+                    & $landscapeDevice.AdbPath @rawArgs
                 }
                 else {
-                    & $landscapeDevice.AdbPath -s $landscapeDevice.Serial @args
+                    & $landscapeDevice.AdbPath -s $landscapeDevice.Serial @rawArgs
                 }
             }
             $preflightAdb = 'Invoke-LandscapeAdb'
@@ -1002,7 +1022,7 @@ try {
     $codexWorkspace = Join-Path $codexWorkspaceParent ([guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $codexWorkspace | Out-Null
     $launchSpec = New-DispatchCodexLaunchSpec -Profile $profile -ConfigPath $McpConfig `
-        -WorkspacePath $codexWorkspace -Model $Model -ModelWasExplicit $ModelWasExplicit -Leg $Leg -GatewayPort $LocalPort -WeChatLandscapePrepare:$landscapePrepare
+        -WorkspacePath $codexWorkspace -Model $Model -ModelWasExplicit $ModelWasExplicit -Leg $Leg -GatewayPort $(if ($LocalPort -gt 0) { [int]$preflightState.Port } else { 0 }) -WeChatLandscapePrepare:$landscapePrepare
     $brainExecutable = $launchSpec.Executable
     $argList = $launchSpec.Arguments
     $launchWorkingDirectory = $codexWorkspace

@@ -14,8 +14,8 @@
 - **方向 1（参数化检索宏与跨平台汇总）**：PA2553 实测 `taobao-search`（47s 含滚屏）与 `-Suite search -Keyword "降噪耳机"`（3/3 `success`，`141s`，其中 `taobao-search` 30s 单次宏直出）：**`taobao_search_prepare` 与 `taobao://s.taobao.com` 已于 2026-12-05 正式转正**（全仓 22 枚宏中 **20 枚**已转正）；`bili_search_prepare` 因 Pad 首页入口实测为 `role="button", text="Search Icon <热词>"` 而触发优雅 `handoff_required`，已定点修正为 `Search Icon` 选择器并保持 `verified: ""` 待重装 APK 复测。
 - **方向 2（微信受控快捷工作流）**：已离线封装独立于只读编排器的入口 `scripts/run-wechat-controlled.ps1`（及库 `scripts/lib/wechat-controlled-workflow.ps1`）与两份微信受控模板（`scripts/tasks/wechat-send-text.tmpl.md`、`scripts/tasks/wechat-send-screenshot.tmpl.md`），默认仅放行「文件传输助手」（非自收须显式 `-AllowNonSelfRecipient`），任何联系人临界动作强制经设备端 `ConfirmOverlay` 真人拍板、零自动重试、超时即终态不补点且摘要全程脱敏；同步接入 `scripts/check.ps1` 离线门禁（全仓共 16 项离线门禁），待 PA2553 真机实测。
 
-### 阶段 9C（P2，离线实施完成，待 PA2553 实机只读冒烟与无线调试实测）：全链路显式 `-Serial` 与单机无线 ADB 去线缆
-- 已离线贯穿 `dispatch-profile.ps1` / `dispatch-brain.ps1` / `dispatch-forensics.ps1` / `dispatch.ps1` / `bootstrap-gateway.ps1` / `run-daily-readonly.ps1` / `run-wechat-controlled.ps1` 的 `-Serial` 与独立 `-LocalPort`（多机未指定 fail-fast、`ro.serialno` 逻辑身份脱敏与校验、`McpServer` 维持仅绑 `127.0.0.1`），并落地 [PA2553 无线 ADB 接入 runbook](runbooks/PA2553无线ADB接入.md)；待在 PA2553 执行 `-Serial` 只读冒烟，以及无线调试配对、休眠重连与断连 fail-closed 实测。
+### 阶段 9C（P2，USB 只读冒烟通过，无线调试开启后待实测）：全链路显式 `-Serial` 与单机无线 ADB 去线缆
+- 已贯穿 `dispatch-profile.ps1` / `dispatch-brain.ps1` / `dispatch-forensics.ps1` / `dispatch.ps1` / `bootstrap-gateway.ps1` / `run-daily-readonly.ps1` / `run-wechat-controlled.ps1` 的 `-Serial` 与独立 `-LocalPort`（多机未指定 fail-fast、`ro.serialno` 逻辑身份脱敏与校验、`McpServer` 维持仅绑 `127.0.0.1`），并落地 [PA2553 无线 ADB 接入 runbook](runbooks/PA2553无线ADB接入.md)；2026-12-05 已通过 PA2553 USB `-Serial` + `-LocalPort 18848` 真机只读冒烟（`bootstrap-gateway` + `settings` 29s `success`，`configs/gateway-mcp.json` 保持 `8848`），无线调试开启后的配对、休眠重连与断连 fail-closed 实测仍待补齐。
 
 ### 阶段 10（按需远期，防过度建设）
 - 仅在 9A–9C 稳定并出现明确日常刚需时再按需排期：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace → 离线宏草案脚本（仅出 `verified: ""` 草案经人审转正，不录批准动作）、Tailscale 跨网只读接入评估。

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+#Requires -Version 7.5
 <#
 微信受控快捷工作流纯函数库与受控编排核心。
 
@@ -707,7 +707,7 @@ function Invoke-WeChatControlledWorkflow {
             '-Slug', $slug,
             '-TimeoutMin', "$($request.TimeoutMin)"
         )
-        if ($HasExplicitSerial) {
+        if (-not [string]::IsNullOrWhiteSpace($Serial)) {
             $dispatchArgs += @('-Serial', $Serial)
         }
         if ($LocalPort -gt 0) {

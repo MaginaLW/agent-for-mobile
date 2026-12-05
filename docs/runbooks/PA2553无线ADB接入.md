@@ -3,7 +3,7 @@
 本规程用于指导在 PA2553（Android 16）上通过无线调试（Wireless Debugging）接入托管助手派单链，并与 USB 有线设备共存时保持显式设备锁定与端口隔离。
 
 > [!NOTE]
-> **验证状态说明**：真机无线配对与长时休眠重连稳定性待 PA2553 开启无线调试后实测补齐。当前已通过离线回归验证全链路 `-Serial` / `-LocalPort` 参数校验、多机 fail-fast、端口转发所有权隔离、回环守卫及局域网 IP 脱敏。
+> **验证状态说明**：显式 `-Serial` 与独立 `-LocalPort 18848` 已于 2026-12-05 在 PA2553 USB 真机完成只读冒烟验证（`bootstrap-gateway` + `run-daily-readonly -Tasks settings` 全绿，[验收记录](../runs/2026-12-05-PA2553-阶段9A与9B真机验收.md#6-阶段-9c-显式--serial-与独立--localport-18848-只读冒烟)）；无线调试开启后的配对与休眠重连稳定性仍待开启无线调试后实测补齐。当前已通过离线回归验证全链路 `-Serial` / `-LocalPort` 参数校验、多机 fail-fast、端口转发所有权隔离、回环守卫及局域网 IP 脱敏。
 
 ## 架构边界：为什么网关 `McpServer` 仍只绑定设备回环 `127.0.0.1:8848`
 

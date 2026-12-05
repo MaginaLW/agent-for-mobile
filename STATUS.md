@@ -22,7 +22,7 @@
 - **结构性瓶颈（阶段 9 收口中）**：
   1. 阶段 9A `morning` 单会话降本已真机闭环；
   2. 22 枚宏中 **20 枚已转正**（`taobao_search_prepare` + `taobao://s.taobao.com` 已转正；`bili_search_prepare` 已改用 `Search Icon` 选择器待重装复测，微信受控快捷工作流待真机实测）；
-  3. 阶段 9C `-Serial` / `-LocalPort` 全链路与无线 ADB runbook 已离线实施完成，待 PA2553 `-Serial` 只读冒烟与无线调试实测。
+  3. 阶段 9C `-Serial` / `-LocalPort 18848` 已于 PA2553 USB 真机只读冒烟通过，无线调试开启后的配对与休眠重连稳定性待开启无线调试后实测补齐。
 - **ROM 与页面边界（已归因，非阻断）**：
   - `com.android.settings` 前台会触发 `com.vivo.safecenter` 撤销无障碍，状态与通知只读一律走 L1/L3 API-first（[vivo 记录](docs/knowledge/android/vivo-originos.md)）；
   - `com.android.filemanager` 留置前台再切独立 App 会触发 `window_id_mismatch`，切离须返回桌面或冷启（[系统内置App.md](docs/knowledge/apps/系统内置App.md)）；
@@ -33,7 +33,7 @@
 
 1. **阶段 9A（P0，PA2553 A/B 实测闭环）**：`-Suite morning -SessionMode single-session` 实测 `46s`（`-45.2%`）/ `162,786 in_tok`（`-22.5%`）/ `25,314 uncached`（`-70.0%`），已写入 [cost.md](docs/knowledge/brain/cost.md) 与 [阶段 9A/9B 验收](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)。
 2. **阶段 9B（P1，部分转正 + 候选中）**：`taobao_search_prepare` 与 `taobao://s.taobao.com` 已 2/2 实测转正（`2026-12-05`），`-Suite search` 3/3 `success`（`141s`）；`bili_search_prepare` 已修正 `Search Icon` 选择器待重装复测，独立微信受控工作流 [run-wechat-controlled.ps1](scripts/run-wechat-controlled.ps1) 待 PA2553 现场 `ConfirmOverlay` 真机实测。
-3. **阶段 9C（P2，离线完成待只读冒烟）**：全链路显式 `-Serial` + 独立 `-LocalPort` + [无线 ADB runbook](docs/runbooks/PA2553无线ADB接入.md) 已离线完成，待 PA2553 `-Serial` 只读冒烟及无线调试长时重连实测。
+3. **阶段 9C（P2，USB 只读冒烟通过，无线调试待开启实测）**：全链路显式 `-Serial` + 独立 `-LocalPort 18848` 已通过 PA2553 USB 真机只读冒烟（`bootstrap-gateway` + `settings` 29s 全绿，不改写 `8848` 配置）；[无线 ADB runbook](docs/runbooks/PA2553无线ADB接入.md) 无线配对与长时休眠重连稳定性待开启无线调试后实测补齐。
 4. **按需尾项与远期（阶段 10 / 暂缓）**：其余 4 个摸底未注册内置 App、低频弹窗自然复现、横屏左窗→冷启单笔连跑、标准竖屏 P0、PC 定时早报与离线 trace 宏草案均按需后置；`notification_reply` / `ui_diff` / `app_stop` 维持下架。
 
 ## 已闭环阶段索引
@@ -61,4 +61,4 @@
 | M1 自研网关 | 完成核心与日常闭环（PA2553 日常只读、`notifications_list`、M0-4 微信截图分享、`.transport-health.json` 归因均已实机闭环） |
 | M1-T 平板 | 完成横屏主链（同应用平行视界、横屏微信三起点 + 备稿 + `ConfirmOverlay` 发送投递闭环；标准竖屏 P0 按需暂缓） |
 | M2 大脑上机 | 取消 |
-| M3 宏、入口、技能包 | 主体落地（19 项 aliases/`<queries>`、22 枚宏中 20 枚真机转正、淘宝搜索深链转正、9A 单会话 A/B 实测闭环；9C `-Serial`/`-LocalPort` 离线完成待冒烟） |
+| M3 宏、入口、技能包 | 主体落地（19 项 aliases/`<queries>`、22 枚宏中 20 枚真机转正、淘宝搜索深链转正、9A 单会话 A/B 实测闭环；9C `-Serial`/`-LocalPort 18848` USB 只读冒烟通过） |

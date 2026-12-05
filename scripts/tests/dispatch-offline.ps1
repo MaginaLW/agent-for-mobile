@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 [CmdletBinding()]
 param([string]$Filter = '*')
 
@@ -4029,7 +4029,7 @@ Set-StrictMode -Version 3.0
         $oldSock = $env:ADB_SERVER_SOCKET
         $oldAddr = $env:ANDROID_ADB_SERVER_ADDRESS
         try {
-            foreach ($okSock in @('', 'tcp:127.0.0.1:5037', 'tcp:localhost:5037', 'localfilesystem:/tmp/adb.sock')) {
+            foreach ($okSock in @('', 'tcp:127.0.0.1:5037', 'tcp:localhost:5037')) {
                 $env:ADB_SERVER_SOCKET = $okSock
                 $env:ANDROID_ADB_SERVER_ADDRESS = ''
                 Assert-GatewayLocalAdbServer
@@ -4039,7 +4039,7 @@ Set-StrictMode -Version 3.0
                 $env:ANDROID_ADB_SERVER_ADDRESS = $okAddr
                 Assert-GatewayLocalAdbServer
             }
-            foreach ($badSock in @('tcp:192.168.1.10:5037', 'tcp:0.0.0.0:5037', 'tcp:127.0.0.1:0', '   ')) {
+            foreach ($badSock in @('tcp:192.168.1.10:5037', 'tcp:0.0.0.0:5037', 'tcp:127.0.0.1:0', 'localabstract:foo', 'localfilesystem:/tmp/adb.sock', '   ')) {
                 $env:ADB_SERVER_SOCKET = $badSock
                 $env:ANDROID_ADB_SERVER_ADDRESS = ''
                 $threw = $false
@@ -4098,8 +4098,23 @@ Set-StrictMode -Version 3.0
 
             $env:DISPATCH_TEST_ADB_RO_SERIALNO_FAIL = '1'
             $env:DISPATCH_TEST_ADB_SERIALNO = '192.168.1.50:37123'
-            $idFallback = Get-GatewayLogicalDeviceIdentity -AdbCommand $adbCmdPath -Serial '192.168.1.50:37123'
-            Assert-True ($idFallback.HardwareSerial -ceq '<wireless-endpoint>') "get-serialno 回退命中 IP:port 必须脱敏：$($idFallback.HardwareSerial)"
+            $idFallback = Get-GatewayLogicalDeviceIdentity -AdbCommand $adbCmdPath -Serial '192.168.1.50:37123' -DeviceModel 'PA2553'
+            Assert-True ($idFallback.HardwareSerial -ceq 'unknown' -and $idFallback.LogicalDeviceId -ceq 'unknown (PA2553; transport=wireless)') "get-serialno 回退命中 IP:port 必须置为 unknown：$($idFallback | ConvertTo-Json -Compress)"
+
+            $env:DISPATCH_TEST_ADB_SERIALNO = 'adb-PA2553-xyz._adb-tls-connect._tcp'
+            $idFallbackMdns = Get-GatewayLogicalDeviceIdentity -AdbCommand $adbCmdPath -Serial 'adb-PA2553-xyz._adb-tls-connect._tcp'
+            Assert-True ($idFallbackMdns.HardwareSerial -ceq 'unknown' -and $idFallbackMdns.LogicalDeviceId -ceq 'unknown (transport=wireless)') "get-serialno 回退命中 mDNS 必须置为 unknown：$($idFallbackMdns | ConvertTo-Json -Compress)"
+
+            # 7) Invoke-GatewayAdbCommand 在 $PSNativeCommandUseErrorActionPreference=$true + Stop 下对非零退出码返回 ExitCode 而不抛异常
+            $nativeProbeOut = & $PwshPath -NoProfile -Command @"
+Set-StrictMode -Version 3.0
+`$ErrorActionPreference = 'Stop'
+`$PSNativeCommandUseErrorActionPreference = `$true
+. '$realProfilePath'
+`$res = Invoke-GatewayAdbCommand -AdbCommand '$env:ComSpec' -Arguments @('/c', 'exit', '7')
+"`$(`$res.ExitCode)"
+"@
+            Assert-True (($nativeProbeOut -join '').Trim() -ceq '7') "PSNativeCommandUseErrorActionPreference=true 下 Invoke-GatewayAdbCommand 未正常返回 ExitCode=7：$nativeProbeOut"
         }
         finally {
             $env:DISPATCH_TEST_ADB_RO_SERIALNO = $oldRo

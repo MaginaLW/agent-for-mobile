@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 
 function Get-ExecutorProfile {
     [CmdletBinding()]
@@ -64,17 +64,13 @@ function Assert-GatewayLocalAdbServer {
 
     $adbSocket = [Environment]::GetEnvironmentVariable('ADB_SERVER_SOCKET', [EnvironmentVariableTarget]::Process)
     if (-not [string]::IsNullOrEmpty($adbSocket)) {
-        $isLoopbackTcp = $adbSocket -cmatch '\Atcp:(?:127\.0\.0\.1|localhost):(?<port>\d+)\z'
-        $isLocalSocket = $adbSocket -cmatch '\Alocal[^\r\n]*\z'
-        if (-not $isLoopbackTcp -and -not $isLocalSocket) {
+        if ($adbSocket -cnotmatch '\Atcp:(?:127\.0\.0\.1|localhost):(?<port>[0-9]+)\z') {
             throw 'ADB_SERVER_SOCKET 指向非本地回环地址，已 fail-closed 拒绝。'
         }
-        if ($isLoopbackTcp) {
-            $socketPort = 0
-            if (-not [int]::TryParse($Matches['port'], [ref]$socketPort) -or
-                $socketPort -lt 1 -or $socketPort -gt 65535) {
-                throw 'ADB_SERVER_SOCKET 端口无效，已 fail-closed 拒绝。'
-            }
+        $socketPort = 0
+        if (-not [int]::TryParse($Matches['port'], [ref]$socketPort) -or
+            $socketPort -lt 1 -or $socketPort -gt 65535) {
+            throw 'ADB_SERVER_SOCKET 端口无效，已 fail-closed 拒绝。'
         }
     }
 
@@ -118,8 +114,21 @@ function Invoke-GatewayAdbCommand {
     $stdoutLines = [Collections.Generic.List[string]]::new()
     $stderrLines = [Collections.Generic.List[string]]::new()
     $global:LASTEXITCODE = 0
-    $raw = @(& $AdbCommand @cmdArgs 2>&1)
-    $exitCode = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+    $PSNativeCommandUseErrorActionPreference = $false
+    $ErrorActionPreference = 'Continue'
+    $raw = @()
+    $exitCode = 0
+    try {
+        $raw = @(& $AdbCommand @cmdArgs 2>&1)
+        $exitCode = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+    }
+    catch {
+        $errMsg = $_.Exception.Message
+        if (-not [string]::IsNullOrWhiteSpace($errMsg)) {
+            $stderrLines.Add($errMsg)
+        }
+        $exitCode = if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 127 }
+    }
     foreach ($item in $raw) {
         if ($item -is [Management.Automation.ErrorRecord]) {
             $stderrLines.Add("$($item.ToString())")
@@ -302,15 +311,17 @@ function Get-GatewayLogicalDeviceIdentity {
             }
         }
     }
-    if ([string]::IsNullOrWhiteSpace($hwSerial)) {
+    if ([string]::IsNullOrWhiteSpace($hwSerial) -or
+        $hwSerial -cmatch '\A(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}:\d{1,5}\z' -or
+        $hwSerial.Contains('._adb-tls-connect._tcp', [StringComparison]::OrdinalIgnoreCase)) {
         $hwSerial = 'unknown'
-    }
-    elseif ($hwSerial -cmatch '\A(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}:\d{1,5}\z') {
-        $hwSerial = '<wireless-endpoint>'
     }
 
     $modelClean = if ([string]::IsNullOrWhiteSpace($DeviceModel)) { '' } else { $DeviceModel.Trim() }
-    $logicalId = if ($modelClean) {
+    $logicalId = if ($hwSerial -ceq 'unknown') {
+        if ($modelClean) { "unknown ($modelClean; transport=$transportType)" } else { "unknown (transport=$transportType)" }
+    }
+    elseif ($modelClean) {
         "$hwSerial ($modelClean; transport=$transportType)"
     }
     else {
