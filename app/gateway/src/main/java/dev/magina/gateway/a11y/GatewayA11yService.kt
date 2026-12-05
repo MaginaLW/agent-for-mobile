@@ -1384,6 +1384,9 @@ class GatewayA11yService : AccessibilityService() {
             } else {
                 "ui_snapshot 看当前实况再决策"
             },
+            extra = JSONObject()
+                .put("condition", condition)
+                .put("timeout_kind", if (visionError != null) "vision_error" else "condition_timeout"),
         )
     }
 

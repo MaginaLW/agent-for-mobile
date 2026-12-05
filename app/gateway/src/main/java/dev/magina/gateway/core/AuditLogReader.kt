@@ -34,6 +34,8 @@ data class AuditDaySummary(
     val safetyCount: Int,
     val macroCount: Int,
     val malformedLines: Int,
+    val macroExecCount: Int = 0,
+    val topFailureCode: String? = null,
 )
 
 data class AuditPage(
@@ -96,7 +98,9 @@ object AuditLogReader {
         var failureCount = 0
         var safetyCount = 0
         var macroCount = 0
+        var macroExecCount = 0
         var malformedLines = 0
+        val failureCodeCounts = HashMap<String, Int>()
         val parsed = ArrayList<AuditRecord>()
 
         for (rawLine in lines) {
@@ -108,11 +112,21 @@ object AuditLogReader {
                 continue
             }
             total++
-            if (record.isFailure) failureCount++ else okCount++
+            if (record.isFailure) {
+                failureCount++
+                failureCodeCounts[record.result] = (failureCodeCounts[record.result] ?: 0) + 1
+            } else {
+                okCount++
+            }
             if (record.isSafetyEvent) safetyCount++
             if (record.isMacroChild) macroCount++
+            if (record.tool == "skill_macro_exec") macroExecCount++
             parsed.add(record)
         }
+
+        val topFailureCode = failureCodeCounts.entries
+            .minWithOrNull(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+            ?.key
 
         val filtered = parsed.asReversed()
             .filter { matchesFilter(it, filter) }
@@ -126,6 +140,8 @@ object AuditLogReader {
             safetyCount = safetyCount,
             macroCount = macroCount,
             malformedLines = malformedLines,
+            macroExecCount = macroExecCount,
+            topFailureCode = topFailureCode,
         )
         return AuditPage(
             dayKey = dayKey,

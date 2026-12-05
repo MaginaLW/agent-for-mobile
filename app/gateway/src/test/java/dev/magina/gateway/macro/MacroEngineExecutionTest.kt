@@ -597,7 +597,7 @@ class MacroEngineExecutionTest {
         }
         val clickedRes = clickEngine.run(JSONObject().put("name", "bili_readonly_feed_prepare").put("params", JSONObject()))
         assertEquals("completed", clickedRes.getString("status"))
-        assertEquals(8, clickedRes.getInt("steps_executed"))
+        assertEquals(9, clickedRes.getInt("steps_executed"))
         assertEquals(0, clickedRes.getJSONArray("skipped_steps").length())
         val biliFindArgs = clickCalls.first { it.first == "ui_find" }.second
         assertEquals("button", biliFindArgs.optString("role"))
@@ -805,7 +805,7 @@ class MacroEngineExecutionTest {
                 assertEquals(false, e.extra?.getBoolean("handoff_allowed"))
                 assertEquals("dismiss_push_prompt", e.extra?.getString("failed_step"))
                 assertEquals(
-                    listOf("foreground_app", "app_launch", "wait_for", "wait_for", "ui_find", "ui_action"),
+                    listOf("foreground_app", "app_launch", "wait_for", "wait_for", "wait_for", "ui_find", "ui_action"),
                     calls,
                 )
             }
@@ -1237,5 +1237,206 @@ class MacroEngineExecutionTest {
         assertEquals("handoff_required", loginRes.getString("status"))
         assertEquals("LOGIN_WALL", loginRes.getString("failure_code"))
         assertTrue(loginRes.getBoolean("blocker_detected"))
+    }
+
+    @Test
+    fun `canSkipOptionalFailure skips condition_timeout and rejects vision_error missing timeout_kind non-a11y and safety terminal`() {
+        val idleStep = MacroStepSpec(
+            id = "w_idle",
+            tool = "wait_for",
+            argsTemplate = JSONObject().put("condition", "idle").put("timeout_ms", 1000),
+            optional = true,
+        )
+        val textAppearsStep = MacroStepSpec(
+            id = "w_text",
+            tool = "wait_for",
+            argsTemplate = JSONObject().put("condition", "text_appears").put("text", "暂不开启"),
+            optional = true,
+        )
+        val appFgStep = MacroStepSpec(
+            id = "w_fg",
+            tool = "wait_for",
+            argsTemplate = JSONObject().put("condition", "app_foreground").put("package", "tv.danmaku.bili"),
+            optional = true,
+        )
+        val findStep = MacroStepSpec(
+            id = "f_btn",
+            tool = "ui_find",
+            argsTemplate = JSONObject().put("text", "暂不开启"),
+            optional = true,
+        )
+        val conditionExtra = JSONObject().put("condition", "idle").put("timeout_kind", "condition_timeout")
+        val visionExtra = JSONObject().put("condition", "text_appears").put("timeout_kind", "vision_error")
+
+        assertTrue(canSkipOptionalFailure(idleStep, ErrorCode.E_TIMEOUT.name, "a11y", conditionExtra))
+        assertTrue(canSkipOptionalFailure(textAppearsStep, ErrorCode.E_TIMEOUT.name, "a11y", conditionExtra))
+        assertTrue(canSkipOptionalFailure(findStep, ErrorCode.E_NOT_FOUND.name, "a11y", null))
+
+        assertFalse(canSkipOptionalFailure(idleStep.copy(optional = false), ErrorCode.E_TIMEOUT.name, "a11y", conditionExtra))
+        assertFalse(canSkipOptionalFailure(textAppearsStep, ErrorCode.E_TIMEOUT.name, "a11y", visionExtra))
+        assertFalse(canSkipOptionalFailure(idleStep, ErrorCode.E_TIMEOUT.name, "a11y", JSONObject().put("condition", "idle")))
+        assertFalse(canSkipOptionalFailure(idleStep, ErrorCode.E_TIMEOUT.name, "a11y", null))
+        assertFalse(canSkipOptionalFailure(idleStep, ErrorCode.E_TIMEOUT.name, "macro", conditionExtra))
+        assertFalse(canSkipOptionalFailure(appFgStep, ErrorCode.E_TIMEOUT.name, "a11y", conditionExtra))
+        assertFalse(canSkipOptionalFailure(findStep, ErrorCode.E_TIMEOUT.name, "a11y", conditionExtra))
+        for (terminalCode in MacroContract.SAFETY_TERMINAL_ERROR_CODES) {
+            assertFalse(canSkipOptionalFailure(idleStep, terminalCode, "a11y", conditionExtra))
+            assertFalse(canSkipOptionalFailure(findStep, terminalCode, "a11y", null))
+        }
+    }
+
+    @Test
+    fun `optional wait_for skips condition_timeout, hands off on vision_error or missing timeout_kind or non-a11y, and aborts on safety terminal`() {
+        fun buildEngine(
+            waitForOutcome: (JSONObject) -> JSONObject,
+        ): MacroEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { emptyList() },
+        ) { tool, args ->
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "ow-1")
+                "app_launch" -> Envelope.ok(JSONObject().put("launched", true), ctx("tv.danmaku.bili"), "ow-2")
+                "wait_for" -> waitForOutcome(args)
+                "ui_find" -> Envelope.ok(
+                    JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-dismiss"))),
+                    ctx("tv.danmaku.bili"),
+                    "ow-4",
+                )
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "ow-5")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject().put("blocking_overlay", false).put("count", 1).put("elements", JSONArray()),
+                    ctx("tv.danmaku.bili"),
+                    "ow-6",
+                )
+                else -> error("unexpected tool: $tool")
+            }
+        }
+
+        // 1) delayed prompt dismissed: settle condition_timeout skipped, observe succeeds, dismiss clicked, post-settle skipped
+        val delayedRes = buildEngine { args ->
+            when (args.optString("condition")) {
+                "app_foreground" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "ow-fg")
+                "idle" -> Envelope.err(
+                    GatewayError(
+                        ErrorCode.E_TIMEOUT,
+                        "idle timeout",
+                        channel = "a11y",
+                        extra = JSONObject().put("condition", "idle").put("timeout_kind", "condition_timeout"),
+                    ),
+                    ctx("tv.danmaku.bili"),
+                    "ow-idle",
+                )
+                "text_appears" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "ow-obs")
+                else -> error("unexpected wait_for condition: $args")
+            }
+        }.run(JSONObject().put("name", "bili_readonly_feed_prepare").put("params", JSONObject()))
+
+        assertEquals("completed", delayedRes.getString("status"))
+        assertEquals(9, delayedRes.getInt("steps_executed"))
+        assertEquals(
+            listOf("wait_bili_settle", "wait_after_dismiss_settle"),
+            (0 until delayedRes.getJSONArray("skipped_steps").length()).map {
+                delayedRes.getJSONArray("skipped_steps").getString(it)
+            },
+        )
+        val completedIds = (0 until delayedRes.getJSONArray("completed_steps").length()).map {
+            delayedRes.getJSONArray("completed_steps").getString(it)
+        }
+        assertFalse("wait_bili_settle" in completedIds)
+        assertFalse("wait_after_dismiss_settle" in completedIds)
+        assertTrue("observe_push_prompt" in completedIds)
+        assertTrue("dismiss_push_prompt" in completedIds)
+        assertTrue("read_bili_snapshot" in completedIds)
+
+        // 2) vision_error, missing timeout_kind, and non-a11y channel must NOT be skipped
+        for (err in listOf(
+            GatewayError(
+                ErrorCode.E_TIMEOUT,
+                "vision fail",
+                channel = "a11y",
+                extra = JSONObject().put("condition", "text_appears").put("timeout_kind", "vision_error"),
+            ),
+            GatewayError(
+                ErrorCode.E_TIMEOUT,
+                "missing timeout_kind",
+                channel = "a11y",
+                extra = JSONObject().put("condition", "text_appears"),
+            ),
+            GatewayError(
+                ErrorCode.E_TIMEOUT,
+                "wrong channel",
+                channel = "vision",
+                extra = JSONObject().put("condition", "text_appears").put("timeout_kind", "condition_timeout"),
+            ),
+        )) {
+            val handoffRes = buildEngine { args ->
+                when (args.optString("condition")) {
+                    "app_foreground", "idle" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "ow-ok")
+                    "text_appears" -> Envelope.err(err, ctx("tv.danmaku.bili"), "ow-err")
+                    else -> error("unexpected condition: $args")
+                }
+            }.run(JSONObject().put("name", "bili_readonly_feed_prepare").put("params", JSONObject()))
+
+            assertEquals("handoff_required", handoffRes.getString("status"))
+            assertEquals("observe_push_prompt", handoffRes.getString("failed_step"))
+            assertEquals("E_TIMEOUT", handoffRes.getString("failure_code"))
+        }
+
+        // 3) safety terminal error on optional wait_for step must abort immediately
+        try {
+            buildEngine { args ->
+                when (args.optString("condition")) {
+                    "app_foreground" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "ow-ok")
+                    "idle" -> Envelope.err(
+                        GatewayError(ErrorCode.E_BLOCKED, "blocked during settle", channel = "safety"),
+                        ctx("com.eg.android.AlipayGphone"),
+                        "ow-blk",
+                    )
+                    else -> error("安全终态后不得继续执行")
+                }
+            }.run(JSONObject().put("name", "bili_readonly_feed_prepare").put("params", JSONObject()))
+            fail("optional 步骤触发 E_BLOCKED 绝不能跳过")
+        } catch (e: GatewayError) {
+            assertEquals(ErrorCode.E_BLOCKED, e.code)
+            assertFalse(e.retryable)
+            assertEquals(false, e.extra?.getBoolean("handoff_allowed"))
+            assertEquals("wait_bili_settle", e.extra?.getString("failed_step"))
+        }
+    }
+
+    @Test
+    fun `bili_readonly_feed_prepare intercepts blocking_overlay after dismissing prompt`() {
+        val engine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { emptyList() },
+        ) { tool, _ ->
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bo-1")
+                "app_launch" -> Envelope.ok(JSONObject().put("launched", true), ctx("tv.danmaku.bili"), "bo-2")
+                "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bo-3")
+                "ui_find" -> Envelope.ok(
+                    JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-dismiss"))),
+                    ctx("tv.danmaku.bili"),
+                    "bo-4",
+                )
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bo-5")
+                "ui_snapshot" -> Envelope.ok(
+                    JSONObject()
+                        .put("blocking_overlay", true)
+                        .put("count", 1)
+                        .put("elements", JSONArray().put(JSONObject().put("ref", "e1").put("text", "升级提示").put("desc", ""))),
+                    ctx("tv.danmaku.bili"),
+                    "bo-6",
+                )
+                else -> error("unexpected tool: $tool")
+            }
+        }
+        val res = engine.run(JSONObject().put("name", "bili_readonly_feed_prepare").put("params", JSONObject()))
+        assertEquals("handoff_required", res.getString("status"))
+        assertEquals("BLOCKING_OVERLAY", res.getString("failure_code"))
+        assertEquals("read_bili_snapshot", res.getString("failed_step"))
+        assertTrue(res.getBoolean("blocker_detected"))
     }
 }

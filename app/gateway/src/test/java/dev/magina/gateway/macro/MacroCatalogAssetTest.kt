@@ -114,11 +114,40 @@ class MacroCatalogAssetTest {
 
         val biliFeed = catalog.find("bili_readonly_feed_prepare")
         assertNotNull("必须加载 bili_readonly_feed_prepare", biliFeed)
-        assertEquals("tv.danmaku.bili", biliFeed!!.expectPackage)
-        assertEquals("2026-11-26", biliFeed.verified)
+        assertEquals(2, biliFeed!!.version)
+        assertEquals("tv.danmaku.bili", biliFeed.expectPackage)
+        assertEquals("", biliFeed.verified)
         assertTrue(biliFeed.readonly)
         assertTrue(biliFeed.params.isEmpty())
-        assertEquals(8, biliFeed.steps.size)
+        assertEquals(9, biliFeed.steps.size)
+        assertEquals(
+            listOf(
+                "check_foreground",
+                "launch_bili",
+                "wait_bili_foreground",
+                "wait_bili_settle",
+                "observe_push_prompt",
+                "find_dismiss_push_prompt",
+                "dismiss_push_prompt",
+                "wait_after_dismiss_settle",
+                "read_bili_snapshot",
+            ),
+            biliFeed.steps.map { it.id },
+        )
+        assertFalse(biliFeed.steps.first { it.id == "wait_bili_foreground" }.optional)
+        val biliSettle = biliFeed.steps.first { it.id == "wait_bili_settle" }
+        assertTrue(biliSettle.optional)
+        assertEquals("idle", biliSettle.argsTemplate.optString("condition"))
+        assertEquals(3500, biliSettle.argsTemplate.optInt("timeout_ms"))
+        val biliObserve = biliFeed.steps.first { it.id == "observe_push_prompt" }
+        assertTrue(biliObserve.optional)
+        assertEquals("text_appears", biliObserve.argsTemplate.optString("condition"))
+        assertEquals("暂不开启", biliObserve.argsTemplate.optString("text"))
+        assertEquals(1500, biliObserve.argsTemplate.optInt("timeout_ms"))
+        val biliAfterDismissSettle = biliFeed.steps.first { it.id == "wait_after_dismiss_settle" }
+        assertTrue(biliAfterDismissSettle.optional)
+        assertEquals("idle", biliAfterDismissSettle.argsTemplate.optString("condition"))
+        assertEquals(3000, biliAfterDismissSettle.argsTemplate.optInt("timeout_ms"))
         assertTrue(
             "bili_readonly_feed_prepare 的 ui_action 必须配置 skip_if_ref_missing=true",
             biliFeed.steps.filter { it.tool == "ui_action" }.all { it.skipIfRefMissing },
@@ -332,8 +361,8 @@ class MacroCatalogAssetTest {
         assertEquals("", byId.getValue("jd_readonly_prepare").getString("verified"))
         assertEquals("verified", byId.getValue("bili_readonly_prepare").getString("status"))
         assertEquals("2026-11-25", byId.getValue("bili_readonly_prepare").getString("verified"))
-        assertEquals("verified", byId.getValue("bili_readonly_feed_prepare").getString("status"))
-        assertEquals("2026-11-26", byId.getValue("bili_readonly_feed_prepare").getString("verified"))
+        assertEquals("candidate_unverified", byId.getValue("bili_readonly_feed_prepare").getString("status"))
+        assertEquals("", byId.getValue("bili_readonly_feed_prepare").getString("verified"))
         assertEquals("verified", byId.getValue("taobao_orders_prepare").getString("status"))
         assertEquals("2026-11-26", byId.getValue("taobao_orders_prepare").getString("verified"))
         for (verifiedBuiltinId in listOf(
@@ -436,6 +465,55 @@ class MacroCatalogAssetTest {
             fail("重复宏 id 必须被拒绝")
         } catch (e: IllegalArgumentException) {
             assertTrue(e.message?.contains("重复宏定义") == true)
+        }
+    }
+
+    @Test
+    fun `rejects illegal optional steps and accepts allowlisted optional wait_for and ui_find`() {
+        val pack = loadPack()
+        val base = JSONObject(
+            """
+            {
+              "id": "optional_contract_macro",
+              "version": 1,
+              "app": "哔哩哔哩",
+              "expect_package": "tv.danmaku.bili",
+              "description": "test optional whitelist",
+              "readonly": true,
+              "verified": "",
+              "params": {},
+              "steps": []
+            }
+            """.trimIndent(),
+        )
+
+        val validSteps = JSONArray()
+            .put(JSONObject().put("id", "w1").put("tool", "wait_for").put("args", JSONObject().put("condition", "idle").put("timeout_ms", 1000)).put("optional", true))
+            .put(JSONObject().put("id", "w2").put("tool", "wait_for").put("args", JSONObject().put("condition", "text_appears").put("text", "暂不开启").put("timeout_ms", 1000)).put("optional", true))
+            .put(JSONObject().put("id", "f1").put("tool", "ui_find").put("args", JSONObject().put("text", "暂不开启")).put("optional", true))
+        val validSpec = MacroContract.parseMacroSpec(
+            JSONObject(base.toString()).put("steps", validSteps),
+            pack::isBlockedApp,
+        )
+        assertEquals(3, validSpec.steps.size)
+        assertTrue(validSpec.steps.all { it.optional })
+
+        val rejectedCases = listOf(
+            JSONObject().put("id", "bad_launch").put("tool", "app_launch").put("args", JSONObject().put("name", "哔哩哔哩")).put("optional", true),
+            JSONObject().put("id", "bad_uri").put("tool", "open_uri").put("args", JSONObject().put("uri", "bilibili://home")).put("optional", true),
+            JSONObject().put("id", "bad_action").put("tool", "ui_action").put("args", JSONObject().put("ref", "e1").put("action", "click")).put("optional", true),
+            JSONObject().put("id", "bad_fg").put("tool", "wait_for").put("args", JSONObject().put("condition", "app_foreground").put("package", "tv.danmaku.bili")).put("optional", true),
+            JSONObject().put("id", "bad_gone").put("tool", "wait_for").put("args", JSONObject().put("condition", "text_gone").put("text", "广告")).put("optional", true),
+            JSONObject().put("id", "bad_final").put("tool", "ui_find").put("args", JSONObject().put("text", "暂不开启")).put("optional", true).put("capture_as_final_snapshot", true),
+        )
+        for (badStep in rejectedCases) {
+            val copy = JSONObject(base.toString()).put("steps", JSONArray().put(badStep))
+            try {
+                MacroContract.parseMacroSpec(copy, pack::isBlockedApp)
+                fail("非法 optional 步骤应被静态拒绝：${badStep.getString("id")}")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
         }
     }
 }

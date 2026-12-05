@@ -167,6 +167,70 @@ class GatewayDashboardModelTest {
         assertTrue(text.contains("a-000010 [22:00:00.000] skill_macro_exec → OK (3500ms, macro)"))
     }
 
+    @Test
+    fun `formatAuditStatusStrip renders compact daily summary and empty fallback`() {
+        val emptyPage = AuditPage(dayKey = null, availableDays = emptyList(), summary = null, records = emptyList())
+        assertEquals("当日暂无审计记录", GatewayDashboardModel.formatAuditStatusStrip(emptyPage))
+
+        val zeroTotalPage = AuditPage(
+            dayKey = "20261205",
+            availableDays = listOf("20261205"),
+            summary = AuditDaySummary(
+                dayKey = "20261205",
+                totalCount = 0,
+                okCount = 0,
+                failureCount = 0,
+                safetyCount = 0,
+                macroCount = 0,
+                malformedLines = 1,
+            ),
+            records = emptyList(),
+        )
+        assertEquals("当日暂无审计记录", GatewayDashboardModel.formatAuditStatusStrip(zeroTotalPage))
+
+        val fullPage = AuditPage(
+            dayKey = "20261205",
+            availableDays = listOf("20261205"),
+            summary = AuditDaySummary(
+                dayKey = "20261205",
+                totalCount = 42,
+                okCount = 40,
+                failureCount = 2,
+                safetyCount = 1,
+                macroCount = 18,
+                malformedLines = 0,
+                macroExecCount = 3,
+                topFailureCode = "E_TIMEOUT",
+            ),
+            records = emptyList(),
+        )
+        assertEquals(
+            "当日(20261205)：总 42 | 成功率 95.2% | 宏 3/子步 18 | 安全 1 | 失败 2（主要：E_TIMEOUT）",
+            GatewayDashboardModel.formatAuditStatusStrip(fullPage),
+        )
+
+        val noFailurePage = AuditPage(
+            dayKey = "20261205",
+            availableDays = listOf("20261205"),
+            summary = AuditDaySummary(
+                dayKey = "20261205",
+                totalCount = 5,
+                okCount = 5,
+                failureCount = 0,
+                safetyCount = 0,
+                macroCount = 2,
+                malformedLines = 0,
+                macroExecCount = 1,
+                topFailureCode = null,
+            ),
+            records = emptyList(),
+        )
+        assertEquals(
+            "当日(20261205)：总 5 | 成功率 100.0% | 宏 1/子步 2 | 安全 0 | 失败 0",
+            GatewayDashboardModel.formatAuditStatusStrip(noFailurePage),
+        )
+    }
+
     private fun findSkillpackDir(): File {
         var cursor: File? = File(requireNotNull(System.getProperty("user.dir"))).absoluteFile
         while (cursor != null) {
