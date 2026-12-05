@@ -30,7 +30,14 @@
 - 小红书 5 笔记总结：基线 `73s / 322,497 in_tok`（2026-11-19 `xhs-tokyo-five-unassisted`）→ `xhs_search_prepare` `34s / 119,068 in_tok`（2026-11-25，纯列表摘要）。
 - 淘宝订单物流直达：基线 `90s`（2026-11-18）→ `taobao_orders_prepare` `25s / 52,530 in_tok`（2026-11-26 `m3-taobao-orders-promote-r2-20261126`，11/11 子步直达「全部订单」）。
 - 哔哩哔哩公开推荐流：`bili_readonly_prepare` `35s / 151,966 in_tok`（2026-11-25）→ `bili_readonly_feed_prepare` `27s / 50,739 in_tok`（首轮免滚屏）与 `32s / 113,317 in_tok`（复测 1 次滚屏）。
-- 持续校准入口：`scripts/report-ledger.ps1 -ByMacro`（含 `paused` 列、`bili` 类别与按宏细分统计）。
+
+## PA2553 日常编排与 M0-4 实测校准（2026-11-29 与 2026-12-05）
+
+- `-Suite morning`（`settings`/`weather`/`calendar`/`notifications` 4 项串行全绿）：2026-11-29 累计 **`76s`**（`188,819 in_tok`，单项 `17–21s`）；2026-12-05 冷态自启收尾复测累计 **`76s`**（`194,540 in_tok`，单项 `18–21s`，`cold_started_and_stopped`）。
+- 抖音公开推荐流（`douyin_readonly_prepare` 6 步版日常编排）：**`21–40s / 52,606–53,920 in_tok`**（2026-11-29 `-Suite social` `40s / 52,606 in_tok`；2026-12-05 Wave 3 `21s / 53,920 in_tok`；另 11-29 单轮复测 r3 为 `44s / 52,579 in_tok`）。
+- 哔哩哔哩公开推荐流（`bili_readonly_feed_prepare` + 延迟「暂不开启」弹窗关闭 + 单次滚屏汇总 5 条）：2026-12-05 Wave 3 **`35s / 140,100 in_tok`**（对比 11-29 `-Suite social` `bili_readonly_prepare` `35s / 115,281 in_tok`）。
+- 微信 M0-4 截图分享发图全链（`share_file` Activity 落地校验 + OCR 点选「文件传输助手」+ `screen_capture` + 现场 `ConfirmOverlay`「允许」+ 发送后核对）：2026-12-05 **`59s / 263,403 in_tok`**（`stage7b-m04-wechat-screenshot-r2-20261205`，对比 M0.5 纯视觉基准 `305s` / `$2.01`）。
+- 持续校准入口：`scripts/report-ledger.ps1`（支持 `-ByMacro`、`-ByPeriod daily|weekly`、`-ByStage`、`-RecentDays` 与 `-JsonSummary`）与 `scripts/report-daily-dashboard.ps1`（本地日常只读仪表盘汇总）。
 
 ## 结论（M0 发现 #12，可行性级别）
 

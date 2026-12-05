@@ -294,6 +294,78 @@ not-a-timestamp,m3-bad-time,1,codex,,1,1000,50,500,0,,10,success,,,,
         Assert-True ($weeklyTableOut.Contains('2026-W48', [StringComparison]::Ordinal)) '真实 ledger.csv -ByPeriod weekly 缺少 2026-W48'
     }
 
+    Test-Case 'stage_tag_breakdown_preserves_legacy_categories_and_distinguishes_stages' {
+        Assert-True ((Get-LedgerTaskCategory 'stage7b-wechat-share-probe-20261205') -ceq 'wechat') 'stage7b-wechat-* 旧 category 必须保持 wechat（零漂移）'
+        Assert-True ((Get-LedgerTaskCategory 'stage7b-m04-wechat-screenshot-r2-20261205') -ceq 'wechat') 'stage7b-m04-wechat-* 旧 category 必须保持 wechat（零漂移）'
+        Assert-True ((Get-LedgerTaskCategory 'stage7b-other-probe') -ceq 'other') 'stage7b-other-probe 旧 category 必须保持 other'
+        Assert-True ((Get-LedgerTaskCategory 'stage6b3a-notif-blocked-query-20261128') -ceq 'stage6') 'stage6b3a* 旧 category 必须保持 stage6'
+
+        Assert-True ((Get-LedgerStageTag 'stage6a-console-readonly-20261127') -ceq 'stage6a') 'Get-LedgerStageTag stage6a 失败'
+        Assert-True ((Get-LedgerStageTag 'stage6b1-lockscreen-notify-deny-20261127') -ceq 'stage6b1') 'Get-LedgerStageTag stage6b1 失败'
+        Assert-True ((Get-LedgerStageTag 'stage6b3a-notif-blocked-query-20261128') -ceq 'stage6b3a') 'Get-LedgerStageTag stage6b3a 失败'
+        Assert-True ((Get-LedgerStageTag 'stage7b-wechat-share-probe-20261205') -ceq 'stage7b') 'Get-LedgerStageTag stage7b 失败'
+        Assert-True ((Get-LedgerStageTag 'STAGE70_smoke') -ceq 'stage70') 'Get-LedgerStageTag 应大小写不敏感并支持下划线分隔返回 stage70'
+        Assert-True ((Get-LedgerStageTag 'stage7b') -ceq 'stage7b') 'Get-LedgerStageTag 纯 stage7b 应匹配'
+        Assert-True ((Get-LedgerStageTag 'm3-daily-bili-20261205') -ceq '') '非 stage 前缀应返回空串'
+        Assert-True ((Get-LedgerStageTag 'pa2553-wechat-draft-stage') -ceq '') '非起始 stage 字样应返回空串'
+        Assert-True ((Get-LedgerStageTag '') -ceq '') '空串应返回空串'
+
+        $stageCsvPath = Join-Path $scratch 'ledger-stages.csv'
+        @"
+time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason
+2026-11-27T08:00:00,stage6a-console-readonly-20261127,1,codex,,1,2000,100,1000,0,,63,success,,,,
+2026-11-27T09:00:00,stage6b1-intent-away-rebuild-20261127,1,codex,,1,1500,80,700,0,,20,fail,,,,verify-fail
+2026-11-28T10:00:00,stage6b3a-notif-granted-readonly-20261128,1,codex,,1,1800,90,900,0,,22,success,,,,
+2026-12-05T12:24:04,stage7b-wechat-share-probe-20261205,1,codex,,1,66435,450,55808,0,,27,success,,,,
+2026-12-05T13:04:01,STAGE70-smoke-check,1,codex,,1,1000,50,500,0,,10,paused,,,,
+2026-12-05T13:10:00,m3-daily-bili-20261205,1,codex,,1,3000,100,1500,0,,15,success,,,,
+"@ | Set-Content -LiteralPath $stageCsvPath -Encoding utf8
+
+        $stageData = Get-LedgerReportData -Path $stageCsvPath -BrainFilter 'codex'
+        $stageNames = @($stageData.stage_breakdown | ForEach-Object { $_.category })
+        Assert-True (($stageNames -join ',') -ceq 'stage6a,stage6b1,stage6b3a,stage70,stage7b') "stage_breakdown 排序不符：$($stageNames -join ',')"
+        $wechatCat = @($stageData.categories | Where-Object { $_.category -ceq 'wechat' })[0]
+        Assert-True ($null -ne $wechatCat -and $wechatCat.runs -eq 1) 'stage7b-wechat-* 在 categories 中仍应归属 wechat'
+
+        $byStageOut = (& $pwshPath -NoProfile -File $scriptPath -LedgerPath $stageCsvPath -ByStage) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "report-ledger.ps1 -ByStage 执行失败，exit=$LASTEXITCODE" }
+        Assert-True ($byStageOut.Contains('阶段细分统计：', [StringComparison]::Ordinal)) '-ByStage 缺少阶段细分统计标题'
+        Assert-True ($byStageOut.Contains('stage6b3a', [StringComparison]::Ordinal) -and $byStageOut.Contains('stage7b', [StringComparison]::Ordinal)) '-ByStage 缺少预期阶段行'
+
+        $byStageJsonOut = & $pwshPath -NoProfile -File $scriptPath -LedgerPath $stageCsvPath -ByStage -Json
+        if ($LASTEXITCODE -ne 0) { throw "report-ledger.ps1 -ByStage -Json 执行失败，exit=$LASTEXITCODE" }
+        $byStageParsed = ($byStageJsonOut -join "`n") | ConvertFrom-Json -Depth 8
+        Assert-True ($byStageParsed.stage_breakdown.Count -eq 5) 'JSON stage_breakdown 数量应为 5'
+    }
+
+    Test-Case 'recent_days_mutex_with_since_and_window_cutoff' {
+        $winCsvPath = Join-Path $scratch 'ledger-recent-days.csv'
+        @"
+time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason
+2026-11-28T23:59:59,stage6b3a-before-window,1,codex,,1,1000,50,500,0,,10,success,,,,
+2026-11-29T00:00:00,stage6b3a-on-cutoff,1,codex,,1,2000,100,1000,0,,20,success,,,,
+2026-12-05T12:00:00,stage7b-wechat-share-probe-20261205,1,codex,,1,3000,150,1500,0,,30,success,,,,
+"@ | Set-Content -LiteralPath $winCsvPath -Encoding utf8
+
+        $refDate = [DateTime]::new(2026, 12, 5, 15, 0, 0)
+        $winData = Get-LedgerReportData -Path $winCsvPath -RecentDays 7 -BrainFilter 'codex' -ReferenceDate $refDate
+        Assert-True ($winData.since -ceq '2026-11-29') "RecentDays=7 截止日应为 2026-11-29，实际 $($winData.since)"
+        Assert-True ($winData.matched_rows -eq 2) "RecentDays=7 应命中 2 条，实际 $($winData.matched_rows)"
+
+        $mutexErr = $null
+        try { Get-LedgerReportData -Path $winCsvPath -SinceDate '2026-11-29' -RecentDays 7 | Out-Null } catch { $mutexErr = $_ }
+        Assert-True ($null -ne $mutexErr -and $mutexErr.Exception.Message -match '不能同时指定') 'Get-LedgerReportData 未拒绝 -Since 与 -RecentDays 同时指定'
+
+        $badMutexOut = & $pwshPath -NoProfile -File $scriptPath -LedgerPath $winCsvPath -Since '2026-11-29' -RecentDays 7 2>&1
+        Assert-True ($LASTEXITCODE -ne 0) 'CLI 同时指定 -Since 与 -RecentDays 应非零退出'
+        Assert-True (($badMutexOut -join "`n") -match '不能同时指定') 'CLI 互斥报错消息不符'
+
+        $realStageOut = & $pwshPath -NoProfile -File $scriptPath -ByStage -RecentDays 14 -Json
+        if ($LASTEXITCODE -ne 0) { throw "真实 ledger.csv -ByStage -RecentDays 14 -Json 执行失败，exit=$LASTEXITCODE" }
+        $realStageParsed = ($realStageOut -join "`n") | ConvertFrom-Json -Depth 8
+        Assert-True ($null -ne $realStageParsed.stage_breakdown) '真实 ledger.csv JSON 缺少 stage_breakdown'
+    }
+
     Write-Host "report ledger offline: $passed passed, 0 failed"
 }
 finally {

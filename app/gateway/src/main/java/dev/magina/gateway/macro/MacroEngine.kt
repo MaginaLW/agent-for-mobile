@@ -6,6 +6,34 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * 判定可选步骤失败是否允许安全跳过：
+ * - 非 optional 步骤或安全终态错误码一律不可跳过；
+ * - `ui_find` 仅豁免 `E_NOT_FOUND`；
+ * - `wait_for` 仅当 `condition` 属于 [MacroContract.OPTIONAL_WAIT_CONDITIONS]，且错误为
+ *   `channel="a11y"`、`extra.timeout_kind="condition_timeout"` 的 `E_TIMEOUT` 时才允许跳过。
+ */
+internal fun canSkipOptionalFailure(
+    step: MacroStepSpec,
+    errCode: String,
+    errChannel: String,
+    errExtra: JSONObject?,
+): Boolean {
+    if (!step.optional) return false
+    if (errCode in MacroContract.SAFETY_TERMINAL_ERROR_CODES) return false
+    return when (step.tool) {
+        "ui_find" -> errCode == ErrorCode.E_NOT_FOUND.name
+        "wait_for" -> {
+            val condition = step.argsTemplate.optString("condition").trim()
+            condition in MacroContract.OPTIONAL_WAIT_CONDITIONS &&
+                errCode == ErrorCode.E_TIMEOUT.name &&
+                errChannel == "a11y" &&
+                errExtra?.optString("timeout_kind") == "condition_timeout"
+        }
+        else -> false
+    }
+}
+
+/**
  * 生产宏确定性执行器：
  * - 逐步骤经 [stepExecutor]（生产为 `ToolRegistry.callFromMacro`）走统一黑名单 / SafetyGate / ConfirmOverlay / Audit；
  * - 任一步触发安全终态错误码（`E_BLOCKED` / `E_CONFIRM_REQUIRED` / `E_CONFIRM_TIMEOUT` / `E_STALE_REF` / `E_PERM_MISSING`），
@@ -117,7 +145,7 @@ internal class MacroEngine(
                     )
                 }
 
-                if (step.optional && errCode == ErrorCode.E_NOT_FOUND.name) {
+                if (canSkipOptionalFailure(step, errCode, errChannel, errExtra)) {
                     skippedSteps.add(step.id)
                     continue
                 }

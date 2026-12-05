@@ -6,6 +6,8 @@
   scripts/report-ledger.ps1 -Since 2026-11-18
   scripts/report-ledger.ps1 -Brain all -Json
   scripts/report-ledger.ps1 -ByMacro
+  scripts/report-ledger.ps1 -ByStage
+  scripts/report-ledger.ps1 -RecentDays 14 -ByStage
   scripts/report-ledger.ps1 -ByPeriod daily
   scripts/report-ledger.ps1 -ByPeriod weekly -Since 2026-11-24
 #>
@@ -13,8 +15,10 @@
 param(
     [string]$LedgerPath = '',
     [string]$Since = '',
+    [ValidateRange(0, 3650)][int]$RecentDays = 0,
     [string]$Brain = 'codex',
     [switch]$ByMacro,
+    [switch]$ByStage,
     [ValidateSet('', 'daily', 'weekly')][string]$ByPeriod = '',
     [switch]$Json
 )
@@ -55,6 +59,16 @@ function Get-LedgerMacroSubcategory {
         'douyin|zhihu|weibo' { return 'macro:social' }
         default { return 'macro:other' }
     }
+}
+
+function Get-LedgerStageTag {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Slug)
+
+    $s = $Slug.ToLowerInvariant()
+    if ($s -match '^(stage\d+(?:[a-z]\d*)*)(?:[-_]|$)') {
+        return $Matches[1]
+    }
+    return ''
 }
 
 function Get-LedgerPeriodKey {
@@ -178,15 +192,26 @@ function Get-LedgerReportData {
     param(
         [Parameter(Mandatory)][string]$Path,
         [string]$SinceDate = '',
+        [ValidateRange(0, 3650)][int]$RecentDays = 0,
         [string]$BrainFilter = 'codex',
-        [ValidateSet('', 'daily', 'weekly')][string]$Period = ''
+        [ValidateSet('', 'daily', 'weekly')][string]$Period = '',
+        [Nullable[DateTime]]$ReferenceDate = $null
     )
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw "找不到台账文件：$Path"
     }
+    if ($RecentDays -gt 0 -and -not [string]::IsNullOrWhiteSpace($SinceDate)) {
+        throw '不能同时指定 -Since 与 -RecentDays，请二选一。'
+    }
     if (-not [string]::IsNullOrWhiteSpace($SinceDate) -and $SinceDate -notmatch '^\d{4}-\d{2}-\d{2}$') {
         throw "Since 日期格式须为 YYYY-MM-DD：$SinceDate"
+    }
+
+    $refDate = if ($null -ne $ReferenceDate) { [DateTime]$ReferenceDate } else { [DateTime]::Now }
+    $effectiveSince = $SinceDate
+    if ($RecentDays -gt 0) {
+        $effectiveSince = $refDate.Date.AddDays(-($RecentDays - 1)).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
     }
 
     $rawRows = @(Import-Csv -LiteralPath $Path -Encoding utf8)
@@ -194,9 +219,9 @@ function Get-LedgerReportData {
     foreach ($row in $rawRows) {
         if ($BrainFilter -cne 'all' -and ([string]$row.brain) -cne $BrainFilter) { continue }
         $t = [string]$row.time
-        if (-not [string]::IsNullOrWhiteSpace($SinceDate)) {
+        if (-not [string]::IsNullOrWhiteSpace($effectiveSince)) {
             if ($t -notmatch '^\d{4}-\d{2}-\d{2}') { continue }
-            if ($t.Substring(0, 10) -lt $SinceDate) { continue }
+            if ($t.Substring(0, 10) -lt $effectiveSince) { continue }
         }
         $filtered.Add($row)
     }
@@ -209,6 +234,8 @@ function Get-LedgerReportData {
     $macroGrouped = @{}
     foreach ($sub in $macroOrder) { $macroGrouped[$sub] = [Collections.Generic.List[object]]::new() }
 
+    $stageGrouped = @{}
+
     foreach ($row in $filtered) {
         $slug = [string]$row.slug
         $cat = Get-LedgerTaskCategory $slug
@@ -216,6 +243,13 @@ function Get-LedgerReportData {
         if ($cat -ceq 'macro') {
             $sub = Get-LedgerMacroSubcategory $slug
             $macroGrouped[$sub].Add($row)
+        }
+        $stageTag = Get-LedgerStageTag $slug
+        if (-not [string]::IsNullOrWhiteSpace($stageTag)) {
+            if (-not $stageGrouped.ContainsKey($stageTag)) {
+                $stageGrouped[$stageTag] = [Collections.Generic.List[object]]::new()
+            }
+            $stageGrouped[$stageTag].Add($row)
         }
     }
 
@@ -231,6 +265,11 @@ function Get-LedgerReportData {
         if ($macroGrouped[$sub].Count -gt 0) {
             $macroBreakdown.Add((Get-LedgerGroupStats -Name $sub -Rows $macroGrouped[$sub].ToArray()))
         }
+    }
+
+    $stageBreakdown = [Collections.Generic.List[object]]::new()
+    foreach ($stageName in @($stageGrouped.Keys | Sort-Object)) {
+        $stageBreakdown.Add((Get-LedgerGroupStats -Name $stageName -Rows $stageGrouped[$stageName].ToArray()))
     }
 
     $periodBreakdown = [Collections.Generic.List[object]]::new()
@@ -262,13 +301,15 @@ function Get-LedgerReportData {
         ForEach-Object { [pscustomobject]@{ fail_reason = $_.Name; count = $_.Count } })
 
     return [pscustomobject]@{
-        since = $SinceDate
+        since = $effectiveSince
+        recent_days = $RecentDays
         brain = $BrainFilter
         total_rows = $rawRows.Count
         matched_rows = $filtered.Count
         overall = Get-LedgerGroupStats -Name 'overall' -Rows $filtered.ToArray()
         categories = $categories.ToArray()
         macro_breakdown = $macroBreakdown.ToArray()
+        stage_breakdown = $stageBreakdown.ToArray()
         period_breakdown = $periodBreakdown.ToArray()
         fail_reasons = $failReasons
     }
@@ -281,7 +322,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     } else {
         $LedgerPath
     }
-    $report = Get-LedgerReportData -Path $targetPath -SinceDate $Since -BrainFilter $Brain -Period $ByPeriod
+    $report = Get-LedgerReportData -Path $targetPath -SinceDate $Since -RecentDays $RecentDays -BrainFilter $Brain -Period $ByPeriod
     if ($Json) {
         $report | ConvertTo-Json -Depth 6
         exit 0
@@ -292,6 +333,10 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($ByMacro -and $report.macro_breakdown.Count -gt 0) {
         Write-Host '宏细分统计：' -ForegroundColor Cyan
         $report.macro_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
+    }
+    if ($ByStage -and $report.stage_breakdown.Count -gt 0) {
+        Write-Host '阶段细分统计：' -ForegroundColor Cyan
+        $report.stage_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
     }
     if (-not [string]::IsNullOrWhiteSpace($ByPeriod) -and $report.period_breakdown.Count -gt 0) {
         Write-Host ("周期趋势统计（{0}）：" -f $ByPeriod) -ForegroundColor Cyan

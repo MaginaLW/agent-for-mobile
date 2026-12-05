@@ -72,6 +72,8 @@ internal object MacroContract {
         "press_key",
     )
 
+    val OPTIONAL_WAIT_CONDITIONS = setOf("idle", "text_appears")
+
     val SAFETY_TERMINAL_ERROR_CODES = setOf(
         ErrorCode.E_BLOCKED.name,
         ErrorCode.E_CONFIRM_REQUIRED.name,
@@ -152,6 +154,18 @@ internal object MacroContract {
                 require(tool == "ui_find") { "宏 $id 步骤 $stepId 仅 ui_find 允许 save_ref" }
                 declaredRefSlots.add(saveRef)
             }
+            val optional = s.optBoolean("optional", false)
+            val captureAsFinalSnapshot = s.optBoolean("capture_as_final_snapshot", false)
+            if (optional) {
+                require(!captureAsFinalSnapshot) {
+                    "宏 $id 步骤 $stepId 不允许同时设置 optional=true 与 capture_as_final_snapshot=true"
+                }
+                val isAllowedOptionalWait = tool == "wait_for" &&
+                    argsTemplate.optString("condition").trim() in OPTIONAL_WAIT_CONDITIONS
+                require(tool == "ui_find" || isAllowedOptionalWait) {
+                    "宏 $id 步骤 $stepId 仅允许 ui_find 或 wait_for(idle/text_appears) 设置 optional=true：$tool"
+                }
+            }
             val handoffFg = s.optString("handoff_if_foreground_is").trim().takeIf { it.isNotEmpty() }
             val handoffReason = s.optString("handoff_reason").trim().takeIf { it.isNotEmpty() }
             val assertions = s.optJSONObject("assertions")?.let { a ->
@@ -168,12 +182,12 @@ internal object MacroContract {
                     id = stepId,
                     tool = tool,
                     argsTemplate = argsTemplate,
-                    optional = s.optBoolean("optional", false),
+                    optional = optional,
                     saveRef = saveRef,
                     skipIfRefMissing = skipIfRefMissing,
                     handoffIfForegroundIs = handoffFg,
                     handoffReason = handoffReason,
-                    captureAsFinalSnapshot = s.optBoolean("capture_as_final_snapshot", false),
+                    captureAsFinalSnapshot = captureAsFinalSnapshot,
                     assertions = assertions,
                 ),
             )

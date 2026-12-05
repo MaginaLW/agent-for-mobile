@@ -4,6 +4,7 @@ import dev.magina.gateway.core.AuditFilter
 import dev.magina.gateway.core.AuditPage
 import dev.magina.gateway.core.SkillPack
 import dev.magina.gateway.macro.MacroSpec
+import java.util.Locale
 
 data class PermissionCheckItem(
     val key: String,
@@ -188,6 +189,22 @@ object GatewayDashboardModel {
             unreliableSettingsCount = skills.unreliableSettingsActions.size,
             renderedText = rendered,
         )
+    }
+
+    /** 格式化审计页顶部只读统计条摘要，零敏感信息，无记录时返回兜底文案。 */
+    fun formatAuditStatusStrip(page: AuditPage): String {
+        val summary = page.summary
+        if (page.dayKey == null || summary == null || summary.totalCount <= 0) {
+            return "当日暂无审计记录"
+        }
+        val successRate = String.format(Locale.US, "%.1f%%", summary.okCount * 100.0 / summary.totalCount)
+        val failureSuffix = summary.topFailureCode
+            ?.takeIf { it.isNotBlank() && summary.failureCount > 0 }
+            ?.let { "（主要：$it）" }
+            .orEmpty()
+        return "当日(${summary.dayKey})：总 ${summary.totalCount} | 成功率 $successRate | " +
+            "宏 ${summary.macroExecCount}/子步 ${summary.macroCount} | 安全 ${summary.safetyCount} | " +
+            "失败 ${summary.failureCount}$failureSuffix"
     }
 
     fun formatAuditPage(page: AuditPage, filter: AuditFilter): String = buildString {
