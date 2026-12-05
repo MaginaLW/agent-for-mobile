@@ -6,6 +6,8 @@
   scripts/report-ledger.ps1 -Since 2026-11-18
   scripts/report-ledger.ps1 -Brain all -Json
   scripts/report-ledger.ps1 -ByMacro
+  scripts/report-ledger.ps1 -ByPeriod daily
+  scripts/report-ledger.ps1 -ByPeriod weekly -Since 2026-11-24
 #>
 [CmdletBinding()]
 param(
@@ -13,6 +15,7 @@ param(
     [string]$Since = '',
     [string]$Brain = 'codex',
     [switch]$ByMacro,
+    [ValidateSet('', 'daily', 'weekly')][string]$ByPeriod = '',
     [switch]$Json
 )
 
@@ -52,6 +55,29 @@ function Get-LedgerMacroSubcategory {
         'douyin|zhihu|weibo' { return 'macro:social' }
         default { return 'macro:other' }
     }
+}
+
+function Get-LedgerPeriodKey {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$RawTime,
+        [Parameter(Mandatory)][ValidateSet('daily', 'weekly')][string]$Period
+    )
+
+    if ([string]::IsNullOrWhiteSpace($RawTime)) { return 'unknown' }
+    $dt = [DateTimeOffset]::MinValue
+    if (-not [DateTimeOffset]::TryParse(
+            $RawTime.Trim(),
+            [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::AllowWhiteSpaces,
+            [ref]$dt)) {
+        return 'unknown'
+    }
+    if ($Period -ceq 'daily') {
+        return $dt.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $isoYear = [Globalization.ISOWeek]::GetYear($dt.DateTime)
+    $isoWeek = [Globalization.ISOWeek]::GetWeekOfYear($dt.DateTime)
+    return ("{0:D4}-W{1:D2}" -f $isoYear, $isoWeek)
 }
 
 function Try-ParseLedgerNumber {
@@ -96,6 +122,8 @@ function Get-LedgerGroupStats {
     $inToks = [Collections.Generic.List[double]]::new()
     $outToks = [Collections.Generic.List[double]]::new()
     $cacheRatios = [Collections.Generic.List[double]]::new()
+    [double]$inSum = 0.0
+    [double]$outSum = 0.0
 
     foreach ($row in $list) {
         $d = Try-ParseLedgerNumber $row.dur_s
@@ -103,18 +131,24 @@ function Get-LedgerGroupStats {
         $inV = Try-ParseLedgerNumber $row.in_tok
         if ($null -ne $inV) {
             $inToks.Add($inV)
+            $inSum += $inV
             $cr = Try-ParseLedgerNumber $row.cache_read
             if ($null -ne $cr -and $inV -gt 0) {
                 $cacheRatios.Add($cr / $inV)
             }
         }
         $outV = Try-ParseLedgerNumber $row.out_tok
-        if ($null -ne $outV) { $outToks.Add($outV) }
+        if ($null -ne $outV) {
+            $outToks.Add($outV)
+            $outSum += $outV
+        }
     }
 
     $successRate = if ($total -gt 0) { [Math]::Round(($success * 100.0) / $total, 1) } else { 0.0 }
     $avgDur = if ($durs.Count -gt 0) { [Math]::Round((($durs | Measure-Object -Average).Average), 1) } else { $null }
     $medDur = Get-LedgerMedian $durs.ToArray()
+    $totalIn = if ($inToks.Count -gt 0) { [int64][Math]::Round($inSum, 0) } else { [int64]0 }
+    $totalOut = if ($outToks.Count -gt 0) { [int64][Math]::Round($outSum, 0) } else { [int64]0 }
     $avgIn = if ($inToks.Count -gt 0) { [int64][Math]::Round((($inToks | Measure-Object -Average).Average), 0) } else { $null }
     $avgOut = if ($outToks.Count -gt 0) { [int64][Math]::Round((($outToks | Measure-Object -Average).Average), 0) } else { $null }
     $avgCacheRate = if ($cacheRatios.Count -gt 0) { [Math]::Round((($cacheRatios | Measure-Object -Average).Average) * 100.0, 1) } else { $null }
@@ -131,6 +165,8 @@ function Get-LedgerGroupStats {
         success_rate_pct = $successRate
         avg_dur_s = $avgDur
         median_dur_s = $medDur
+        total_in_tok = $totalIn
+        total_out_tok = $totalOut
         avg_in_tok = $avgIn
         avg_out_tok = $avgOut
         avg_cache_hit_pct = $avgCacheRate
@@ -142,7 +178,8 @@ function Get-LedgerReportData {
     param(
         [Parameter(Mandatory)][string]$Path,
         [string]$SinceDate = '',
-        [string]$BrainFilter = 'codex'
+        [string]$BrainFilter = 'codex',
+        [ValidateSet('', 'daily', 'weekly')][string]$Period = ''
     )
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
@@ -196,6 +233,28 @@ function Get-LedgerReportData {
         }
     }
 
+    $periodBreakdown = [Collections.Generic.List[object]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($Period)) {
+        $periodGrouped = @{}
+        foreach ($row in $filtered) {
+            $key = Get-LedgerPeriodKey -RawTime ([string]$row.time) -Period $Period
+            if (-not $periodGrouped.ContainsKey($key)) {
+                $periodGrouped[$key] = [Collections.Generic.List[object]]::new()
+            }
+            $periodGrouped[$key].Add($row)
+        }
+        $sortedKeys = @($periodGrouped.Keys | Sort-Object -Property @{
+            Expression = { if ($_ -ceq 'unknown') { 1 } else { 0 } }
+            Ascending = $true
+        }, @{
+            Expression = { $_ }
+            Ascending = $true
+        })
+        foreach ($k in $sortedKeys) {
+            $periodBreakdown.Add((Get-LedgerGroupStats -Name $k -Rows $periodGrouped[$k].ToArray()))
+        }
+    }
+
     $failReasons = @($filtered |
         Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.fail_reason) } |
         Group-Object fail_reason |
@@ -210,6 +269,7 @@ function Get-LedgerReportData {
         overall = Get-LedgerGroupStats -Name 'overall' -Rows $filtered.ToArray()
         categories = $categories.ToArray()
         macro_breakdown = $macroBreakdown.ToArray()
+        period_breakdown = $periodBreakdown.ToArray()
         fail_reasons = $failReasons
     }
 }
@@ -221,7 +281,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     } else {
         $LedgerPath
     }
-    $report = Get-LedgerReportData -Path $targetPath -SinceDate $Since -BrainFilter $Brain
+    $report = Get-LedgerReportData -Path $targetPath -SinceDate $Since -BrainFilter $Brain -Period $ByPeriod
     if ($Json) {
         $report | ConvertTo-Json -Depth 6
         exit 0
@@ -232,6 +292,10 @@ if ($MyInvocation.InvocationName -ne '.') {
     if ($ByMacro -and $report.macro_breakdown.Count -gt 0) {
         Write-Host '宏细分统计：' -ForegroundColor Cyan
         $report.macro_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ByPeriod) -and $report.period_breakdown.Count -gt 0) {
+        Write-Host ("周期趋势统计（{0}）：" -f $ByPeriod) -ForegroundColor Cyan
+        $report.period_breakdown | Select-Object category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, total_in_tok, avg_in_tok, avg_cache_hit_pct, avg_dur_s, median_dur_s | Format-Table -AutoSize
     }
     if ($report.fail_reasons.Count -gt 0) {
         Write-Host '失败原因分布：' -ForegroundColor DarkGray

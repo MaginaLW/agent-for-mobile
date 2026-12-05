@@ -198,6 +198,102 @@ time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,d
         Assert-True ($bySub27.ContainsKey('macro:system') -and $bySub27['macro:system'].runs -ge 1 -and $bySub27['macro:system'].success -ge 1) '真实 ledger.csv 2026-11-27 macro_breakdown 缺少 macro:system'
     }
 
+    Test-Case 'daily_period_aggregation_accuracy' {
+        $dailyCsvPath = Join-Path $scratch 'ledger-daily.csv'
+        @"
+time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason
+2026-11-28T10:00:00,m3-weather-readonly,1,codex,,1,10000,100,5000,0,,20,success,,,,
+2026-11-28T11:00:00,m3-douyin-readonly,1,codex,,1,20000,250,15000,0,,40,paused,,,,
+2026-11-28T12:00:00,m3-xhs-readonly,1,codex,,1,30000,150,0,0,,30,fail,,,,verify-fail
+2026-11-29T09:00:00,m3-music-readonly,1,codex,,1,,,,,,15,timeout,,,,dispatch-timeout
+"@ | Set-Content -LiteralPath $dailyCsvPath -Encoding utf8
+
+        $dailyData = Get-LedgerReportData -Path $dailyCsvPath -SinceDate '2026-11-28' -BrainFilter 'codex' -Period 'daily'
+        $keys = @($dailyData.period_breakdown | ForEach-Object { $_.category })
+        Assert-True (($keys -join ',') -ceq '2026-11-28,2026-11-29') "daily keys 排序不符：$($keys -join ',')"
+
+        $d28 = $dailyData.period_breakdown[0]
+        Assert-True ($d28.runs -eq 3 -and $d28.success -eq 1 -and $d28.fail -eq 1 -and $d28.paused -eq 1) '2026-11-28 计数统计不符'
+        Assert-True ($d28.total_in_tok -is [int64] -and $d28.total_in_tok -eq 60000) "2026-11-28 total_in_tok 应为 60000，实际 $($d28.total_in_tok)"
+        Assert-True ($d28.total_out_tok -is [int64] -and $d28.total_out_tok -eq 500) "2026-11-28 total_out_tok 应为 500，实际 $($d28.total_out_tok)"
+        Assert-True ($d28.avg_in_tok -eq 20000) "2026-11-28 avg_in_tok 应为 20000，实际 $($d28.avg_in_tok)"
+        Assert-True ($d28.avg_cache_hit_pct -eq 41.7) "2026-11-28 avg_cache_hit_pct 应为 41.7，实际 $($d28.avg_cache_hit_pct)"
+        Assert-True ($d28.median_dur_s -eq 30.0) "2026-11-28 median_dur_s 应为 30，实际 $($d28.median_dur_s)"
+
+        $d29 = $dailyData.period_breakdown[1]
+        Assert-True ($d29.runs -eq 1 -and $d29.timeout -eq 1) '2026-11-29 计数统计不符'
+        Assert-True ($d29.total_in_tok -is [int64] -and $d29.total_in_tok -eq 0) '空 in_tok 时 total_in_tok 应为 [int64]0'
+        Assert-True ($d29.total_out_tok -is [int64] -and $d29.total_out_tok -eq 0) '空 out_tok 时 total_out_tok 应为 [int64]0'
+
+        $dailyOut = (& $pwshPath -NoProfile -File $scriptPath -LedgerPath $dailyCsvPath -Since '2026-11-28' -ByPeriod daily) -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "report-ledger.ps1 -ByPeriod daily 执行失败，exit=$LASTEXITCODE" }
+        Assert-True ($dailyOut.Contains('周期趋势统计（daily）：', [StringComparison]::Ordinal)) '-ByPeriod daily 缺少周期趋势标题'
+        Assert-True ($dailyOut.Contains('total_in_tok', [StringComparison]::Ordinal)) '-ByPeriod daily 缺少 total_in_tok 列'
+        Assert-True ($dailyOut.Contains('2026-11-28', [StringComparison]::Ordinal) -and $dailyOut.Contains('2026-11-29', [StringComparison]::Ordinal)) '-ByPeriod daily 缺少日期行'
+    }
+
+    Test-Case 'weekly_period_iso_month_boundary' {
+        Assert-True ((Get-LedgerPeriodKey -RawTime '2026-11-29T23:59:59' -Period 'weekly') -ceq '2026-W48') '2026-11-29 应属于 2026-W48'
+        Assert-True ((Get-LedgerPeriodKey -RawTime '2026-11-30T00:00:00' -Period 'weekly') -ceq '2026-W49') '2026-11-30 应属于 2026-W49'
+        Assert-True ((Get-LedgerPeriodKey -RawTime '2026-11-29T10:00:00+08:00' -Period 'daily') -ceq '2026-11-29') '带偏移量时间戳 daily 应提取 2026-11-29'
+
+        $weeklyCsvPath = Join-Path $scratch 'ledger-weekly.csv'
+        @"
+time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason
+2026-12-01T08:00:00,m3-bili-readonly,1,codex,,1,3000,150,1500,0,,30,success,,,,
+2026-11-29T23:59:59,m3-weather-readonly,1,codex,,1,1000,50,500,0,,10,success,,,,
+2026-11-30T00:00:00,m3-calendar-readonly,1,codex,,1,2000,100,1000,0,,20,paused,,,,
+"@ | Set-Content -LiteralPath $weeklyCsvPath -Encoding utf8
+
+        $weeklyData = Get-LedgerReportData -Path $weeklyCsvPath -SinceDate '2026-11-29' -BrainFilter 'codex' -Period 'weekly'
+        $wKeys = @($weeklyData.period_breakdown | ForEach-Object { $_.category })
+        Assert-True (($wKeys -join ',') -ceq '2026-W48,2026-W49') "weekly keys 排序不符：$($wKeys -join ',')"
+        Assert-True ($weeklyData.period_breakdown[0].runs -eq 1 -and $weeklyData.period_breakdown[0].total_in_tok -eq 1000) '2026-W48 统计不符'
+        Assert-True ($weeklyData.period_breakdown[1].runs -eq 2 -and $weeklyData.period_breakdown[1].success -eq 1 -and $weeklyData.period_breakdown[1].paused -eq 1 -and $weeklyData.period_breakdown[1].total_in_tok -eq 5000) '2026-W49 统计不符'
+    }
+
+    Test-Case 'rejects_invalid_by_period_and_buckets_unparseable_time_as_unknown' {
+        $badCliOut = & $pwshPath -NoProfile -File $scriptPath -LedgerPath $csvPath -ByPeriod monthly 2>&1
+        Assert-True ($LASTEXITCODE -ne 0) '非法 -ByPeriod monthly 应被 CLI 拒绝并非零退出'
+        Assert-True (($badCliOut -join "`n") -match 'ValidateSet|monthly') '非法 -ByPeriod 错误信息未反映参数校验失败'
+
+        $periodErr = $null
+        try { Get-LedgerReportData -Path $csvPath -Period 'monthly' | Out-Null } catch { $periodErr = $_ }
+        Assert-True ($null -ne $periodErr) 'Get-LedgerReportData 应拒绝非法 -Period'
+
+        Assert-True ((Get-LedgerPeriodKey -RawTime 'not-a-timestamp' -Period 'daily') -ceq 'unknown') '非法时间戳应返回 unknown'
+        Assert-True ((Get-LedgerPeriodKey -RawTime $null -Period 'weekly') -ceq 'unknown') '空时间戳应返回 unknown'
+
+        $badTimeCsvPath = Join-Path $scratch 'ledger-badtime.csv'
+        @"
+time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason
+not-a-timestamp,m3-bad-time,1,codex,,1,1000,50,500,0,,10,success,,,,
+,m3-empty-time,1,codex,,1,2000,100,1000,0,,20,fail,,,,verify-fail
+2026-11-30T10:00:00,m3-valid-time,1,codex,,1,3000,150,1500,0,,30,success,,,,
+"@ | Set-Content -LiteralPath $badTimeCsvPath -Encoding utf8
+
+        $badData = Get-LedgerReportData -Path $badTimeCsvPath -BrainFilter 'codex' -Period 'daily'
+        $bKeys = @($badData.period_breakdown | ForEach-Object { $_.category })
+        Assert-True (($bKeys -join ',') -ceq '2026-11-30,unknown') "unknown 应排在末尾，实际：$($bKeys -join ',')"
+        Assert-True ($badData.period_breakdown[1].runs -eq 2 -and $badData.period_breakdown[1].total_in_tok -eq 3000 -and $badData.period_breakdown[1].total_out_tok -eq 150) 'unknown 分桶统计不符'
+    }
+
+    Test-Case 'period_cli_and_json_against_real_ledger' {
+        $dailyJsonOut = & $pwshPath -NoProfile -File $scriptPath -ByPeriod daily -Since '2026-11-24' -Json
+        if ($LASTEXITCODE -ne 0) { throw "report-ledger.ps1 -ByPeriod daily -Since '2026-11-24' -Json 执行失败，exit=$LASTEXITCODE" }
+        $dailyParsed = ($dailyJsonOut -join "`n") | ConvertFrom-Json -Depth 8
+        Assert-True ($null -ne $dailyParsed.period_breakdown -and $dailyParsed.period_breakdown.Count -ge 1) '真实 ledger.csv -ByPeriod daily 缺少 period_breakdown'
+        $byDay = @{}
+        foreach ($item in $dailyParsed.period_breakdown) { $byDay[$item.category] = $item }
+        Assert-True ($byDay.ContainsKey('2026-11-29') -and $byDay['2026-11-29'].runs -ge 1 -and $byDay['2026-11-29'].total_in_tok -gt 0) '真实 ledger.csv -ByPeriod daily 缺少 2026-11-29 统计'
+        Assert-True ($null -ne $dailyParsed.overall.PSObject.Properties['total_in_tok'] -and $null -ne $dailyParsed.overall.PSObject.Properties['total_out_tok']) 'overall 缺少 total_in_tok/total_out_tok'
+
+        $weeklyTableOut = (& $pwshPath -NoProfile -File $scriptPath -ByPeriod weekly -Since '2026-11-24') -join "`n"
+        if ($LASTEXITCODE -ne 0) { throw "report-ledger.ps1 -ByPeriod weekly -Since '2026-11-24' 执行失败，exit=$LASTEXITCODE" }
+        Assert-True ($weeklyTableOut.Contains('周期趋势统计（weekly）：', [StringComparison]::Ordinal)) '真实 ledger.csv -ByPeriod weekly 缺少趋势标题'
+        Assert-True ($weeklyTableOut.Contains('2026-W48', [StringComparison]::Ordinal)) '真实 ledger.csv -ByPeriod weekly 缺少 2026-W48'
+    }
+
     Write-Host "report ledger offline: $passed passed, 0 failed"
 }
 finally {
