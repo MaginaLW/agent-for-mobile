@@ -332,7 +332,8 @@ class MacroCatalogAssetTest {
         val biliSearchEntry = biliSearch.steps.first { it.id == "find_search_entry" }
         assertFalse("find_search_entry 为核心步骤必须必填", biliSearchEntry.optional)
         assertEquals("button", biliSearchEntry.argsTemplate.optString("role"))
-        assertEquals("搜索", biliSearchEntry.argsTemplate.optString("desc"))
+        assertEquals("Search Icon", biliSearchEntry.argsTemplate.optString("text"))
+        assertEquals("", biliSearchEntry.argsTemplate.optString("desc"))
         assertFalse(biliSearchEntry.argsTemplate.optBoolean("scroll_search", true))
         assertEquals("search_entry", biliSearchEntry.saveRef)
         assertFalse("open_search_entry 为核心步骤不得 skip_if_ref_missing", biliSearch.steps.first { it.id == "open_search_entry" }.skipIfRefMissing)
@@ -369,7 +370,7 @@ class MacroCatalogAssetTest {
         assertEquals(1, taobaoSearch!!.version)
         assertEquals("淘宝", taobaoSearch.app)
         assertEquals("com.taobao.taobao", taobaoSearch.expectPackage)
-        assertEquals("", taobaoSearch.verified)
+        assertEquals("2026-12-05", taobaoSearch.verified)
         assertTrue(taobaoSearch.readonly)
         assertEquals(setOf("keyword"), taobaoSearch.params.keys)
         val taobaoKeywordParam = taobaoSearch.params.getValue("keyword")
@@ -528,11 +529,12 @@ class MacroCatalogAssetTest {
             assertEquals("2026-11-29", byId.getValue(verifiedNov29Id).getString("verified"))
             assertTrue(byId.getValue(verifiedNov29Id).getBoolean("readonly"))
         }
-        for (unverifiedSearchId in listOf("bili_search_prepare", "taobao_search_prepare")) {
-            assertEquals("candidate_unverified", byId.getValue(unverifiedSearchId).getString("status"))
-            assertEquals("", byId.getValue(unverifiedSearchId).getString("verified"))
-            assertTrue(byId.getValue(unverifiedSearchId).getBoolean("readonly"))
-        }
+        assertEquals("candidate_unverified", byId.getValue("bili_search_prepare").getString("status"))
+        assertEquals("", byId.getValue("bili_search_prepare").getString("verified"))
+        assertTrue(byId.getValue("bili_search_prepare").getBoolean("readonly"))
+        assertEquals("verified", byId.getValue("taobao_search_prepare").getString("status"))
+        assertEquals("2026-12-05", byId.getValue("taobao_search_prepare").getString("verified"))
+        assertTrue(byId.getValue("taobao_search_prepare").getBoolean("readonly"))
     }
 
     @Test

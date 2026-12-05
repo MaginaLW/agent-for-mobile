@@ -5,17 +5,17 @@
 
 ## 1. 下一轮任务安排（阶段 9+）
 
-### 阶段 9A（P0）：单会话批跑降本、观测口径分层与文档瘦身
-- **单会话批跑（`scripts/run-daily-readonly.ps1` / `scripts/lib/daily-readonly-summary.ps1`）**：新增 `-SessionMode per-task|single-session`（默认 `per-task` 保向后兼容）；`single-session` 在白名单且满足资格门禁（`<=6` 项、纯只读、无 `filemanager` 后切 UI App）时组装单份聚合任务卡走单次 `dispatch.ps1`，严格执行安全终态整批中止、缺项汇报 fail-closed 与批级单次 token 记账（**离线实施已完成，待 PA2553 同口径 A/B 对照实测并校准 [cost.md](knowledge/brain/cost.md)**）。
-- **观测口径升级（`scripts/report-ledger.ps1` / `scripts/report-daily-dashboard.ps1`）**：补齐 `total_cache_read`、`total_uncached_in_tok` / `avg_uncached_in_tok`、`macro:batch` 子类、失败三分层（`policy_refusal` / `runtime_failure` / `unknown_interrupted`）与排除策略拒绝运行成功率（`operational_success_rate_pct`），并双向兼容历史 `daily-*.json`（**离线实施已完成**）。
+### 阶段 9A（P0，PA2553 A/B 实测闭环）：单会话批跑降本、观测口径分层与文档瘦身
+- **单会话批跑（`scripts/run-daily-readonly.ps1` / `scripts/lib/daily-readonly-summary.ps1`）**：新增 `-SessionMode per-task|single-session`（默认 `per-task` 保向后兼容）；PA2553 `-Suite morning -SessionMode single-session` 实测（`daily-20261205-220634-morning`）4/4 `success`：**`dispatch` 4→1（`-75.0%`）、耗时 `84s→46s`（`-45.2%`）、`in_tok` `209,997→162,786`（`-22.5%`）、未缓存 token `84,301→25,314`（`-70.0%`）**，已校准写入 [cost.md](knowledge/brain/cost.md) 与 [阶段 9A/9B 验收](runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)。
+- **观测口径升级（`scripts/report-ledger.ps1` / `scripts/report-daily-dashboard.ps1`）**：补齐 `total_cache_read`、`total_uncached_in_tok` / `avg_uncached_in_tok`、`macro:batch` 子类、失败三分层（`policy_refusal` / `runtime_failure` / `unknown_interrupted`）与排除策略拒绝运行成功率（`operational_success_rate_pct`），并双向兼容历史 `daily-*.json`（**已实测闭环**）。
 - **文档瘦身与债务清理**：完成 [STATUS.md](../STATUS.md)（`<15 KB`）与本文重复条目清理及历史折叠。
 
-### 阶段 9B（P1，离线实施已完成，待 PA2553 真机实测与新宏转正）：做深 2 条高频真实任务
-- **方向 1（参数化检索宏与跨平台汇总）**：已离线新增 `bili_search_prepare` / `taobao_search_prepare` 两枚只读候选宏（均 `verified: ""`，全仓 22 枚宏中 19 枚已转正）及只读任务卡 `scripts/tasks/bili-search-summary.md`、`scripts/tasks/taobao-search-summary.md`，接入 `scripts/run-daily-readonly.ps1` 的 `bili-search` / `taobao-search` 与 `-Suite search`（`-Keyword` 跨平台汇总，兼容 `-SessionMode single-session`）；待 PA2553 真机实测（含淘宝深链核验与新宏转正）。
+### 阶段 9B（P1，检索宏部分转正 + 微信受控待实测）：做深 2 条高频真实任务
+- **方向 1（参数化检索宏与跨平台汇总）**：PA2553 实测 `taobao-search`（47s 含滚屏）与 `-Suite search -Keyword "降噪耳机"`（3/3 `success`，`141s`，其中 `taobao-search` 30s 单次宏直出）：**`taobao_search_prepare` 与 `taobao://s.taobao.com` 已于 2026-12-05 正式转正**（全仓 22 枚宏中 **20 枚**已转正）；`bili_search_prepare` 因 Pad 首页入口实测为 `role="button", text="Search Icon <热词>"` 而触发优雅 `handoff_required`，已定点修正为 `Search Icon` 选择器并保持 `verified: ""` 待重装 APK 复测。
 - **方向 2（微信受控快捷工作流）**：已离线封装独立于只读编排器的入口 `scripts/run-wechat-controlled.ps1`（及库 `scripts/lib/wechat-controlled-workflow.ps1`）与两份微信受控模板（`scripts/tasks/wechat-send-text.tmpl.md`、`scripts/tasks/wechat-send-screenshot.tmpl.md`），默认仅放行「文件传输助手」（非自收须显式 `-AllowNonSelfRecipient`），任何联系人临界动作强制经设备端 `ConfirmOverlay` 真人拍板、零自动重试、超时即终态不补点且摘要全程脱敏；同步接入 `scripts/check.ps1` 离线门禁（全仓共 16 项离线门禁），待 PA2553 真机实测。
 
-### 阶段 9C（P2）：全链路显式 `-Serial` 与单机无线 ADB 去线缆
-- 贯穿 `dispatch-profile.ps1` / `dispatch.ps1` / `bootstrap-gateway.ps1` / `run-daily-readonly.ps1` 的 `-Serial` 与可选独立 `-LocalPort`（多机未指定 fail-fast、以 `ro.serialno`/`device_info` 绑定逻辑身份、`McpServer` 维持仅绑 `127.0.0.1`），随后在 PA2553 开展原生无线调试配对、休眠重连与断连 fail-closed 实测并沉淀 runbook。
+### 阶段 9C（P2，离线实施完成，待 PA2553 实机只读冒烟与无线调试实测）：全链路显式 `-Serial` 与单机无线 ADB 去线缆
+- 已离线贯穿 `dispatch-profile.ps1` / `dispatch-brain.ps1` / `dispatch-forensics.ps1` / `dispatch.ps1` / `bootstrap-gateway.ps1` / `run-daily-readonly.ps1` / `run-wechat-controlled.ps1` 的 `-Serial` 与独立 `-LocalPort`（多机未指定 fail-fast、`ro.serialno` 逻辑身份脱敏与校验、`McpServer` 维持仅绑 `127.0.0.1`），并落地 [PA2553 无线 ADB 接入 runbook](runbooks/PA2553无线ADB接入.md)；待在 PA2553 执行 `-Serial` 只读冒烟，以及无线调试配对、休眠重连与断连 fail-closed 实测。
 
 ### 阶段 10（按需远期，防过度建设）
 - 仅在 9A–9C 稳定并出现明确日常刚需时再按需排期：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace → 离线宏草案脚本（仅出 `verified: ""` 草案经人审转正，不录批准动作）、Tailscale 跨网只读接入评估。

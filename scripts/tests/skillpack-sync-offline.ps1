@@ -107,7 +107,7 @@ function Assert-SkillPackSync {
     }
 
     $candSchemes = Get-DeeplinkMarkdownSchemes $candSection
-    Assert-True ($candSchemes.Count -ge 5) 'deeplinks.md 候选表未解析出预期数量的非黑名单深链。'
+    Assert-True ($candSchemes.Count -ge 4) 'deeplinks.md 候选表未解析出预期数量的非黑名单深链。'
     foreach ($item in $candSchemes) {
         Assert-True ($byPrefix.ContainsKey($item.Prefix)) "deeplinks.md 候选深链未登记于 deeplinks.json：$($item.Prefix)"
         $entry = $byPrefix[$item.Prefix]
@@ -322,7 +322,7 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'music_readonly_prepare.json'        = '2026-11-29'
         'douyin_readonly_prepare.json'       = '2026-11-29'
         'bili_search_prepare.json'           = ''
-        'taobao_search_prepare.json'         = ''
+        'taobao_search_prepare.json'         = '2026-12-05'
     }
     foreach ($reqFile in @(
         'xhs_search_prepare.json',

@@ -1500,7 +1500,7 @@ class MacroEngineExecutionTest {
                 "ui_find" -> {
                     val ref = when {
                         args.optString("text") == "暂不开启" && args.optString("role") == "button" -> "e-dismiss"
-                        args.optString("desc") == "搜索" && args.optString("role") == "button" -> "e-entry"
+                        args.optString("text") == "Search Icon" && args.optString("role") == "button" -> "e-entry"
                         args.optString("role") == "input" -> "e-input"
                         args.optString("text") == "搜索" && args.optString("role") == "button" -> "e-submit"
                         else -> error("unexpected ui_find args: $args")
@@ -1574,7 +1574,7 @@ class MacroEngineExecutionTest {
                 }
                 "ui_find" -> when {
                     args.optString("text") == "暂不开启" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "未见暂不开启"), ctx("tv.danmaku.bili"), "bsk-nopush")
-                    args.optString("desc") == "搜索" && args.optString("role") == "button" -> Envelope.ok(
+                    args.optString("text") == "Search Icon" && args.optString("role") == "button" -> Envelope.ok(
                         JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))),
                         ctx("tv.danmaku.bili"),
                         "bsk-entry",
@@ -1668,7 +1668,7 @@ class MacroEngineExecutionTest {
             when (tool) {
                 "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bmi-1")
                 "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bmi-2")
-                "ui_find" -> if (args.optString("desc") == "搜索" && args.optString("role") == "button") {
+                "ui_find" -> if (args.optString("text") == "Search Icon" && args.optString("role") == "button") {
                     Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))), ctx("tv.danmaku.bili"), "bmi-entry")
                 } else {
                     Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "not found: $args"), ctx("tv.danmaku.bili"), "bmi-miss")
@@ -1698,7 +1698,7 @@ class MacroEngineExecutionTest {
                 "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bms-1")
                 "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bms-2")
                 "ui_find" -> when {
-                    args.optString("desc") == "搜索" && args.optString("role") == "button" -> Envelope.ok(
+                    args.optString("text") == "Search Icon" && args.optString("role") == "button" -> Envelope.ok(
                         JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))),
                         ctx("tv.danmaku.bili"),
                         "bms-entry",
@@ -1744,7 +1744,7 @@ class MacroEngineExecutionTest {
                         ctx("tv.danmaku.bili"),
                         "bsa-in",
                     )
-                    args.optString("desc") == "搜索" -> Envelope.ok(
+                    args.optString("text") == "Search Icon" -> Envelope.ok(
                         JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))),
                         ctx("tv.danmaku.bili"),
                         "bsa-entry",
@@ -1801,7 +1801,7 @@ class MacroEngineExecutionTest {
                 "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bsl-2")
                 "ui_find" -> when {
                     args.optString("text") == "暂不开启" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "miss"), ctx("tv.danmaku.bili"), "bsl-3p")
-                    args.optString("desc") == "搜索" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))), ctx("tv.danmaku.bili"), "bsl-3e")
+                    args.optString("text") == "Search Icon" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))), ctx("tv.danmaku.bili"), "bsl-3e")
                     args.optString("role") == "input" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-in"))), ctx("tv.danmaku.bili"), "bsl-3i")
                     args.optString("text") == "搜索" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-sub"))), ctx("tv.danmaku.bili"), "bsl-3s")
                     else -> error("unexpected ui_find: $args")
@@ -1838,7 +1838,7 @@ class MacroEngineExecutionTest {
                 "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bst-2")
                 "ui_find" -> when {
                     args.optString("text") == "暂不开启" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "miss"), ctx("tv.danmaku.bili"), "bst-3m")
-                    args.optString("desc") == "搜索" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))), ctx("tv.danmaku.bili"), "bst-3e")
+                    args.optString("text") == "Search Icon" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))), ctx("tv.danmaku.bili"), "bst-3e")
                     args.optString("role") == "input" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-in"))), ctx("tv.danmaku.bili"), "bst-3i")
                     else -> error("安全终态后严禁继续执行 ui_find：$args")
                 }

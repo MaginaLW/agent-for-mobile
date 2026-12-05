@@ -20,10 +20,10 @@
 |---|---|
 | `app/gateway` | 网关 App：无障碍、MCP HTTP server、工具、SafetyGate、确认卡、IME、OCR |
 | `app/test-target` | 本地测试台用的靶标 App（`-PlocalTestbench=true` 时纳入） |
-| `scripts/dispatch.ps1` | 派单入口（Codex + gateway） |
-| `scripts/bootstrap-gateway.ps1` | PA2553 冷态网关显式起服与只读无障碍核验 |
-| `scripts/run-daily-readonly.ps1` | 一键日常只读任务编排与脱敏简报汇总（支持 `-Suite search` 与 `-SessionMode per-task\|single-session`） |
-| `scripts/run-wechat-controlled.ps1` | 微信受控快捷发文本/发图工作流（与只读编排器严格隔离，强制现场 `ConfirmOverlay`） |
+| `scripts/dispatch.ps1` | 派单入口（Codex + gateway，支持显式 `-Serial` / `-LocalPort`） |
+| `scripts/bootstrap-gateway.ps1` | PA2553 冷态网关显式起服与只读无障碍核验（支持 `-Serial` / `-LocalPort`） |
+| `scripts/run-daily-readonly.ps1` | 一键日常只读任务编排与脱敏简报汇总（支持 `-Suite search`、`-SessionMode per-task\|single-session` 与 `-Serial` / `-LocalPort`） |
+| `scripts/run-wechat-controlled.ps1` | 微信受控快捷发文本/发图工作流（与只读编排器严格隔离，强制现场 `ConfirmOverlay`，支持 `-Serial` / `-LocalPort`） |
 | `scripts/report-ledger.ps1` | 派单台账聚合与按宏/周期/阶段细分统计（支持 `-RecentDays` / `-Json`） |
 | `scripts/report-daily-dashboard.ps1` | 只读日常运行与台账聚合仪表盘（脱敏摘要） |
 | `scripts/run-p0-safety-smoke.ps1` | 危险动作硬门的监督式真机跑测 |

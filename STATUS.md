@@ -7,22 +7,22 @@
 
 | 能力 | 状态 | 依据 |
 |---|---|---|
-| 网关 App（无障碍 + MCP + 宏 + 控制台） | `0.2.0-m3`（`versionCode=2`）；24 个 MCP 工具（L1 系统/技能/宏 12、L2 意图/分享 4、L3 只读通知 1、L4 UI/IME/`wait_for` 6、L6 受控原图 1）；4-Tab 原生只读自检控制台与审计当日统计条；全仓 19 项 aliases/`<queries>` 1:1 映射，**22 枚宏中 19 枚真机转正**（阶段 9B 新增候选 `bili_search_prepare`、`taobao_search_prepare` 与 `jd_readonly_prepare` 保持 `""`）；支持 `save_ref`、`skip_if_ref_missing`、`optional wait_for(idle\|text_appears)` 双白名单、同应用平行视界（跨应用/未知多窗 fail-closed）与 Ktor CIO 保活 | [M3 宏 spec](docs/specs/2026-11-24-M3-宏系统与技能包-design.md)、[设定对齐 spec](docs/specs/2026-11-16-网关与派单设定对齐-design.md)、[12-05 阶段 8A/8B-1 验收](docs/runs/2026-12-05-PA2553-阶段8A与8B1真机验收.md) |
-| 派单、编排与观测（Codex CLI + gateway） | 入口 [dispatch.ps1](scripts/dispatch.ps1)（固定 `codex + gateway`，内建预检、非设置前台单次重绑、基线精确还原与传输取证）；冷态显式起服 [bootstrap-gateway.ps1](scripts/bootstrap-gateway.ps1)；一键日常只读编排 [run-daily-readonly.ps1](scripts/run-daily-readonly.ps1)（20 项白名单、5 套餐含 `-Suite search`、批锁、生命周期托管、`-JsonSummary`；阶段 9A/9B 已离线新增 `-SessionMode single-session` 单会话批跑与 `-Suite search` 跨平台检索）；微信受控快捷工作流 [run-wechat-controlled.ps1](scripts/run-wechat-controlled.ps1)（独立于只读编排器，阶段 9B 已离线落地发文本/发图模板，临界动作强制现场 `ConfirmOverlay`）；台账 [report-ledger.ps1](scripts/report-ledger.ps1) 与仪表盘 [report-daily-dashboard.ps1](scripts/report-daily-dashboard.ps1)（已离线新增未缓存 token 与失败三分层口径） | [执行 harness spec](docs/specs/2026-07-17-执行harness-design.md)、[11-29 编排验收](docs/runs/2026-11-29-PA2553-阶段6B-3b与抖音只读扩展及日常编排验收.md)、[12-05 阶段 7A/7B 验收](docs/runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md) |
+| 网关 App（无障碍 + MCP + 宏 + 控制台） | `0.2.0-m3`（`versionCode=2`）；24 个 MCP 工具（L1 系统/技能/宏 12、L2 意图/分享 4、L3 只读通知 1、L4 UI/IME/`wait_for` 6、L6 受控原图 1）；4-Tab 原生只读自检控制台与审计当日统计条；全仓 19 项 aliases/`<queries>` 1:1 映射，**22 枚宏中 20 枚真机转正**（`taobao_search_prepare` 与 `taobao://s.taobao.com` 已于 2026-12-05 转正；`bili_search_prepare` 修正为 `Search Icon` 选择器待重装复测，`jd_readonly_prepare` 保持 `""`）；支持 `save_ref`、`skip_if_ref_missing`、`optional wait_for(idle\|text_appears)` 双白名单、同应用平行视界（跨应用/未知多窗 fail-closed）与 Ktor CIO 保活 | [M3 宏 spec](docs/specs/2026-11-24-M3-宏系统与技能包-design.md)、[设定对齐 spec](docs/specs/2026-11-16-网关与派单设定对齐-design.md)、[12-05 阶段 9A/9B 验收](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md) |
+| 派单、编排与观测（Codex CLI + gateway） | 入口 [dispatch.ps1](scripts/dispatch.ps1)（固定 `codex + gateway`，内建预检、非设置前台单次重绑、基线精确还原、传输取证与显式 `-Serial`/`-LocalPort`）；冷态显式起服 [bootstrap-gateway.ps1](scripts/bootstrap-gateway.ps1)；一键日常只读编排 [run-daily-readonly.ps1](scripts/run-daily-readonly.ps1)（20 项白名单、5 套餐含 `-Suite search`、`-SessionMode single-session` 单会话批跑、批锁、生命周期托管、`-JsonSummary`）；微信受控快捷工作流 [run-wechat-controlled.ps1](scripts/run-wechat-controlled.ps1)（独立于只读编排器，发文本/发图模板强制现场 `ConfirmOverlay`）；台账 [report-ledger.ps1](scripts/report-ledger.ps1) 与仪表盘 [report-daily-dashboard.ps1](scripts/report-daily-dashboard.ps1)（含未缓存 token 与失败三分层口径） | [执行 harness spec](docs/specs/2026-07-17-执行harness-design.md)、[12-05 阶段 9A/9B 验收](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)、[无线 ADB runbook](docs/runbooks/PA2553无线ADB接入.md) |
 | 危险动作硬门与语义意图 | 发送/支付/删除/泛化确认/纯图标点击强制两段式：现场可见 `ConfirmOverlay`（90s 超时）是唯一批准来源，锁屏自动隐藏/解锁恢复；语义意图审批生产接线（300s 前台等待 / 360s TTL / 离场重建 / 伪造广播拦截）已闭环；PA2553 横屏微信三起点备稿投递（M0-2）与跨应用截图分享至「文件传输助手」（M0-4，`MvvmContactListUI` Activity 校验）均已真机全链验通 | [微信实测](docs/knowledge/apps/wechat.md)、[11-27 语义意图验收](docs/runs/2026-11-27-PA2553-阶段6B-1语义意图审批真机验收.md)、[12-05 M0-4 实测](docs/runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md) |
 | M1b 通知只读与后置边界 | `notifications_list`（`Level.R`）与 `notifications_readonly_digest` 宏已在 PA2553 完成未授权/授权/黑名单拦截/撤销全矩阵真机验收与转正；`notification_reply`、`ui_diff`、`app_stop`（Shizuku）维持下架未注册 | [能力现状](docs/knowledge/android/m1b-capabilities.md)、[11-28 阶段 6B-3a 验收](docs/runs/2026-11-28-PA2553-阶段6B-3a通知只读通道真机验收.md) |
 
 ## 当前实测基线（PA2553 / Android 16）
 
-- **单任务效率**：小红书 5 笔记 `34s / 119k in_tok`（基线 `73s / 322k`）；淘宝全部订单 `25s / 53k`（基线 `90s / 279k`）；B 站推荐流 v2 `23s / 37k`；抖音推荐流 `21–40s / 53k`；通知只读摘要 `16s`；微信横屏备稿与发送 `36–48s`；M0-4 微信截图分享发图 `59s / 263k`。详见 [cost.md](docs/knowledge/brain/cost.md)。
-- **日常编排基线**：`-Suite morning` 4 项（`per-task` 冷态自启收尾）设备端总耗时 `<8s`，端到端 `76–84s / 195k–210k in_tok`（4 次 `codex exec` 冷启），阶段 8 收口后累计批次 `3/3` 成功（100%）。
+- **单任务效率**：小红书 5 笔记 `34s / 119k in_tok`（基线 `73s / 322k`）；淘宝全部订单 `25s / 53k`（基线 `90s / 279k`）；淘宝搜商品 `30s / 62k`（`47s` 含滚屏）；B 站推荐流 v2 `23s / 37k`；抖音推荐流 `21–40s / 53k`；通知只读摘要 `16s`；微信横屏备稿与发送 `36–48s`；M0-4 微信截图分享发图 `59s / 263k`。详见 [cost.md](docs/knowledge/brain/cost.md)。
+- **日常编排基线**：`-Suite morning` 4 项在 `per-task` 下 `76–84s / 195k–210k in_tok`；阶段 9A `-SessionMode single-session` 实测降至 **`46s`（`-45.2%`）/ `163k in_tok`（`-22.5%`）/ `25k` 未缓存 token（`-70.0%`）**；`-Suite search` 3 项（`降噪耳机`）实测 **`141s`（3/3 `success`）**，累计批次 `4/4` 成功（100%）。
 
 ## 卡在哪与已知边界
 
-- **结构性瓶颈（阶段 9 主攻）**：
-  1. `morning` 4 项拆成 4 次 `codex exec` 导致端到端延迟与未缓存 token 放大；
-  2. 19 枚转正宏中 17 枚为无参「打开+首屏」只读前置宏，阶段 9B 新增参数化检索宏与微信受控快捷工作流尚待 PA2553 真机验证与宏转正；
-  3. 派单/起服/编排仍依赖裸 `adb` 默认单设备，尚未贯通 `-Serial` 与无线 ADB 去线缆。
+- **结构性瓶颈（阶段 9 收口中）**：
+  1. 阶段 9A `morning` 单会话降本已真机闭环；
+  2. 22 枚宏中 **20 枚已转正**（`taobao_search_prepare` + `taobao://s.taobao.com` 已转正；`bili_search_prepare` 已改用 `Search Icon` 选择器待重装复测，微信受控快捷工作流待真机实测）；
+  3. 阶段 9C `-Serial` / `-LocalPort` 全链路与无线 ADB runbook 已离线实施完成，待 PA2553 `-Serial` 只读冒烟与无线调试实测。
 - **ROM 与页面边界（已归因，非阻断）**：
   - `com.android.settings` 前台会触发 `com.vivo.safecenter` 撤销无障碍，状态与通知只读一律走 L1/L3 API-first（[vivo 记录](docs/knowledge/android/vivo-originos.md)）；
   - `com.android.filemanager` 留置前台再切独立 App 会触发 `window_id_mismatch`，切离须返回桌面或冷启（[系统内置App.md](docs/knowledge/apps/系统内置App.md)）；
@@ -31,9 +31,9 @@
 
 ## 下一步
 
-1. **阶段 9A（P0，离线已完成，待 PA2553 A/B 实测）**：`-Suite morning -SessionMode single-session -JsonSummary` 对照原 `per-task` 基线，核验耗时与未缓存 token 实测降幅并记录进 [cost.md](docs/knowledge/brain/cost.md)（若降幅不足 20% 或跨 App 误拦则停下复盘）。
-2. **阶段 9B（P1，离线实施完成，待 PA2553 真机验证与宏转正）**：已离线落地参数化检索宏（`bili_search_prepare` / `taobao_search_prepare` 与 `-Suite search` 跨平台汇总）及独立微信受控快捷工作流（`scripts/run-wechat-controlled.ps1` 封装 M0-2 发文本 / M0-4 发图，与只读编排器严格隔离，临界动作强制现场 `ConfirmOverlay` 拍板）；待 PA2553 真机实测转正两枚新宏并验证闭环。
-3. **阶段 9C（P2）**：全链路显式 `-Serial` + 独立转发端口 + PA2553 原生无线 ADB 长期稳定性实测。
+1. **阶段 9A（P0，PA2553 A/B 实测闭环）**：`-Suite morning -SessionMode single-session` 实测 `46s`（`-45.2%`）/ `162,786 in_tok`（`-22.5%`）/ `25,314 uncached`（`-70.0%`），已写入 [cost.md](docs/knowledge/brain/cost.md) 与 [阶段 9A/9B 验收](docs/runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)。
+2. **阶段 9B（P1，部分转正 + 候选中）**：`taobao_search_prepare` 与 `taobao://s.taobao.com` 已 2/2 实测转正（`2026-12-05`），`-Suite search` 3/3 `success`（`141s`）；`bili_search_prepare` 已修正 `Search Icon` 选择器待重装复测，独立微信受控工作流 [run-wechat-controlled.ps1](scripts/run-wechat-controlled.ps1) 待 PA2553 现场 `ConfirmOverlay` 真机实测。
+3. **阶段 9C（P2，离线完成待只读冒烟）**：全链路显式 `-Serial` + 独立 `-LocalPort` + [无线 ADB runbook](docs/runbooks/PA2553无线ADB接入.md) 已离线完成，待 PA2553 `-Serial` 只读冒烟及无线调试长时重连实测。
 4. **按需尾项与远期（阶段 10 / 暂缓）**：其余 4 个摸底未注册内置 App、低频弹窗自然复现、横屏左窗→冷启单笔连跑、标准竖屏 P0、PC 定时早报与离线 trace 宏草案均按需后置；`notification_reply` / `ui_diff` / `app_stop` 维持下架。
 
 ## 已闭环阶段索引
@@ -61,4 +61,4 @@
 | M1 自研网关 | 完成核心与日常闭环（PA2553 日常只读、`notifications_list`、M0-4 微信截图分享、`.transport-health.json` 归因均已实机闭环） |
 | M1-T 平板 | 完成横屏主链（同应用平行视界、横屏微信三起点 + 备稿 + `ConfirmOverlay` 发送投递闭环；标准竖屏 P0 按需暂缓） |
 | M2 大脑上机 | 取消 |
-| M3 宏、入口、技能包 | 主体落地（19 项 aliases/`<queries>`、22 枚宏中 19 枚真机转正、一键日常编排与仪表盘已上线；阶段 9A/9B 离线实施完成待真机验收，9C 转向去线缆） |
+| M3 宏、入口、技能包 | 主体落地（19 项 aliases/`<queries>`、22 枚宏中 20 枚真机转正、淘宝搜索深链转正、9A 单会话 A/B 实测闭环；9C `-Serial`/`-LocalPort` 离线完成待冒烟） |

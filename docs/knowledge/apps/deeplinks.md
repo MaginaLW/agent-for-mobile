@@ -5,6 +5,7 @@
 | App / 系统 | 深链 | 效果 | 实测（设备/日期） |
 |---|---|---|---|
 | 小红书 | `xhsdiscover://search/result?keyword=<urlencoded>` | ✅ 一步直达搜索结果页（PA2553 桌面发起会触发 `com.vivo.appfilter` 弹窗阻塞；从 `testtarget` 跨 App 发起成功，见 [xiaohongshu.md](xiaohongshu.md)） | vivo V2352A / 2026-07-16；PA2553 / 2026-11-18～19（有条件） |
+| 淘宝 | `taobao://s.taobao.com?q=<词>` | ✅ 一步直达商品搜索结果页（2026-12-05 两次实测通过：`47s` 含滚屏与 `30s` 单次宏直出，0 `E_VERIFY_FAIL`、0 `ConfirmOverlay`、无登录墙；见 [taobao.md](taobao.md)） | PA2553 / 2026-12-05 |
 | 微信 | `am start -n com.tencent.mm/.ui.tools.ShareImgUI -a android.intent.action.SEND -t image/* --eu android.intent.extra.STREAM content://media/external/images/media/<id> --grant-read-uri-permission` | ✅ 直达「选择聊天」分享页（最近转发含文件传输助手）；shell 侧 URI 未被拒，FileProvider 语境终验在 M1a 代码 | vivo V2352A / 2026-07-17 |
 | 系统设置 | `am start -a android.settings.BLUETOOTH_SETTINGS` | ❌ OriginOS 上不把蓝牙页带到前台 | vivo V2352A / 2026-07-16 |
 | 系统设置 | 主设置 intent（`android.settings.SETTINGS`） | ✅ 正常 | vivo V2352A / 2026-07-16 |
@@ -25,7 +26,6 @@
 | 京东 | 同上 des=`productDetail`，JSON 带 `"skuId":"<id>"` | 商品详情 | |
 | 京东 | 订单列表：待查确切 des（M0 走 UI：我的→全部订单） | 物流任务前半段 | 若命中可省 3–4 步 |
 | 淘宝 | `taobao://` | 打开 app | |
-| 淘宝 | `taobao://s.taobao.com?q=<词>` | 搜索 | 结构比京东简单 |
 | 天猫 | `tmall://` | 打开 app | |
 | 支付宝 | `alipay://` | 打开 app | ⚠️ 支付类高危，仅只读/打开场景；任何支付动作走两段式且系统支付框永不自动化（spec §10 红线） |
 | 支付宝 | `alipayqr://platformapi/startapp?saId=10000007` | 扫一扫 | saId 参数化，另有付款码 saId 等（高危，不主动用） |
