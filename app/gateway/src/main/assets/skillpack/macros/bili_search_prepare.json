@@ -3,7 +3,7 @@
   "version": 1,
   "app": "哔哩哔哩",
   "expect_package": "tv.danmaku.bili",
-  "description": "参数化只读搜索前置宏（候选未实测）：检查前台非系统拦截后拉起哔哩哔哩，按需安全关闭「暂不开启」推送提示，尝试经首页搜索入口输入关键词并点击「搜索」按钮提交，等待结果初稳后采集完整快照交回大脑只读汇总；任一搜索 UI 选择器未唯一命中时自动跳过并交由大脑兜底，严禁点击无标签图标、代登录或互动写入。",
+  "description": "参数化只读搜索前置宏（候选未实测）：检查前台非系统拦截后拉起哔哩哔哩，按需安全关闭「暂不开启」推送提示，随后经必填的首页搜索入口点击、搜索框关键词输入与「搜索」按钮提交直达搜索结果页，等待结果初稳后采集完整快照交回大脑只读汇总；任一核心搜索控件未命中时立即返回 handoff_required 交由大脑从断点走站内搜索兜底，绝不假装首页完成搜索；严禁点击无标签图标、代登录或互动写入。",
   "readonly": true,
   "verified": "",
   "params": {
@@ -87,7 +87,6 @@
         "desc": "搜索",
         "scroll_search": false
       },
-      "optional": true,
       "save_ref": "search_entry"
     },
     {
@@ -96,8 +95,7 @@
       "args": {
         "ref": "{{ref:search_entry}}",
         "action": "click"
-      },
-      "skip_if_ref_missing": true
+      }
     },
     {
       "id": "wait_search_page_settle",
@@ -116,7 +114,6 @@
         "role": "input",
         "scroll_search": false
       },
-      "optional": true,
       "save_ref": "search_input"
     },
     {
@@ -126,8 +123,7 @@
         "ref": "{{ref:search_input}}",
         "text": "{{keyword}}",
         "mode": "replace"
-      },
-      "skip_if_ref_missing": true
+      }
     },
     {
       "id": "find_search_submit",
@@ -137,7 +133,6 @@
         "role": "button",
         "scroll_search": false
       },
-      "optional": true,
       "save_ref": "search_submit"
     },
     {
@@ -146,8 +141,7 @@
       "args": {
         "ref": "{{ref:search_submit}}",
         "action": "click"
-      },
-      "skip_if_ref_missing": true
+      }
     },
     {
       "id": "wait_results_settle",

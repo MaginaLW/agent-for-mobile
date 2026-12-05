@@ -1482,7 +1482,7 @@ class MacroEngineExecutionTest {
     }
 
     @Test
-    fun `bili_search_prepare completes full UI search chain and skips cleanly when selectors miss or match ambiguously`() {
+    fun `bili_search_prepare completes full UI search chain, skips absent push prompt, and hands off when required search controls miss`() {
         val biliLoginKeywords = listOf("手机号登录", "扫码登录", "一键登录", "请先登录", "登录后即可")
 
         // 1) Full happy path: dismiss push -> click search entry -> type keyword -> click search submit -> snapshot
@@ -1547,14 +1547,14 @@ class MacroEngineExecutionTest {
         assertEquals("降噪耳机", typeArgs.getString("text"))
         assertEquals("replace", typeArgs.getString("mode"))
 
-        // 2) skip_if_ref_missing path: all optional ui_find miss and optional idle waits time out -> zero ui_action/type_text, still returns final_snapshot
-        val skipCalls = mutableListOf<String>()
-        val skipEngine = MacroEngine(
+        // 2) Auxiliary push prompt absent + optional idle waits time out -> skipped cleanly while core 6 search steps still complete
+        val auxSkipCalls = mutableListOf<Pair<String, JSONObject>>()
+        val auxSkipEngine = MacroEngine(
             catalog = loadRealCatalog(),
             isBlockedApp = { false },
             loginWallKeywordsForPackage = { biliLoginKeywords },
         ) { tool, args ->
-            skipCalls.add(tool)
+            auxSkipCalls.add(tool to args)
             when (tool) {
                 "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bsk-1")
                 "app_launch" -> Envelope.ok(JSONObject().put("launched", true), ctx("tv.danmaku.bili"), "bsk-2")
@@ -1572,27 +1572,51 @@ class MacroEngineExecutionTest {
                         "bsk-idle",
                     )
                 }
-                "ui_find" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "not found"), ctx("tv.danmaku.bili"), "bsk-find")
+                "ui_find" -> when {
+                    args.optString("text") == "暂不开启" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "未见暂不开启"), ctx("tv.danmaku.bili"), "bsk-nopush")
+                    args.optString("desc") == "搜索" && args.optString("role") == "button" -> Envelope.ok(
+                        JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))),
+                        ctx("tv.danmaku.bili"),
+                        "bsk-entry",
+                    )
+                    args.optString("role") == "input" -> Envelope.ok(
+                        JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-input"))),
+                        ctx("tv.danmaku.bili"),
+                        "bsk-input",
+                    )
+                    args.optString("text") == "搜索" && args.optString("role") == "button" -> Envelope.ok(
+                        JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-submit"))),
+                        ctx("tv.danmaku.bili"),
+                        "bsk-submit",
+                    )
+                    else -> error("unexpected ui_find args: $args")
+                }
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bsk-click")
+                "type_text" -> Envelope.ok(
+                    JSONObject().put("committed", true).put("verified", true).put("readback", args.getString("text")),
+                    ctx("tv.danmaku.bili"),
+                    "bsk-type",
+                )
                 "ui_snapshot" -> Envelope.ok(
                     JSONObject()
                         .put("blocking_overlay", false)
                         .put("count", 1)
-                        .put("elements", JSONArray().put(JSONObject().put("ref", "e1").put("text", "首页推荐").put("desc", ""))),
+                        .put("elements", JSONArray().put(JSONObject().put("ref", "e1").put("text", "东京三日游攻略视频").put("desc", ""))),
                     ctx("tv.danmaku.bili"),
                     "bsk-snap",
                 )
-                else -> error("未命中的可选步骤不应触发写操作：$tool")
+                else -> error("unexpected tool: $tool")
             }
         }
-        val skipRes = skipEngine.run(
+        val auxSkipRes = auxSkipEngine.run(
             JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
         )
-        assertEquals("completed", skipRes.getString("status"))
-        assertFalse("ui_action" in skipCalls)
-        assertFalse("type_text" in skipCalls)
-        assertTrue(skipRes.has("final_snapshot"))
-        val skippedIds = (0 until skipRes.getJSONArray("skipped_steps").length()).map {
-            skipRes.getJSONArray("skipped_steps").getString(it)
+        assertEquals("completed", auxSkipRes.getString("status"))
+        assertEquals(listOf("e-entry", "e-submit"), auxSkipCalls.filter { it.first == "ui_action" }.map { it.second.getString("ref") })
+        assertEquals(1, auxSkipCalls.count { it.first == "type_text" })
+        assertTrue(auxSkipRes.has("final_snapshot"))
+        val auxSkippedIds = (0 until auxSkipRes.getJSONArray("skipped_steps").length()).map {
+            auxSkipRes.getJSONArray("skipped_steps").getString(it)
         }
         assertEquals(
             listOf(
@@ -1600,19 +1624,107 @@ class MacroEngineExecutionTest {
                 "find_dismiss_push_prompt",
                 "dismiss_push_prompt",
                 "wait_after_dismiss_settle",
-                "find_search_entry",
-                "open_search_entry",
                 "wait_search_page_settle",
-                "find_search_input",
-                "type_search_keyword",
-                "find_search_submit",
-                "submit_search",
                 "wait_results_settle",
             ),
-            skippedIds,
+            auxSkippedIds,
         )
 
-        // 3) Ambiguous search_input (2 matches) skips type_text cleanly without saving ref
+        // 3) Required find_search_entry misses -> handoff_required(handoff_allowed=true), never false-completes homepage
+        val missEntryCalls = mutableListOf<String>()
+        val missEntryEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, args ->
+            missEntryCalls.add(tool)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bme-1")
+                "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bme-2")
+                "ui_find" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "not found: $args"), ctx("tv.danmaku.bili"), "bme-find")
+                else -> error("搜索入口未命中时应立即 handoff，不得继续执行：$tool")
+            }
+        }
+        val missEntryRes = missEntryEngine.run(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+        )
+        assertEquals("handoff_required", missEntryRes.getString("status"))
+        assertTrue(missEntryRes.getBoolean("handoff_allowed"))
+        assertFalse(missEntryRes.getBoolean("blocker_detected"))
+        assertEquals("find_search_entry", missEntryRes.getString("failed_step"))
+        assertEquals("E_NOT_FOUND", missEntryRes.getString("failure_code"))
+        assertFalse("ui_action" in missEntryCalls)
+        assertFalse("type_text" in missEntryCalls)
+        assertFalse("ui_snapshot" in missEntryCalls)
+
+        // 4) Required find_search_input misses -> handoff_required(handoff_allowed=true) at find_search_input
+        val missInputCalls = mutableListOf<String>()
+        val missInputEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, args ->
+            missInputCalls.add(tool)
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bmi-1")
+                "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bmi-2")
+                "ui_find" -> if (args.optString("desc") == "搜索" && args.optString("role") == "button") {
+                    Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))), ctx("tv.danmaku.bili"), "bmi-entry")
+                } else {
+                    Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "not found: $args"), ctx("tv.danmaku.bili"), "bmi-miss")
+                }
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bmi-click")
+                else -> error("搜索输入框未命中时应立即 handoff，不得继续执行：$tool")
+            }
+        }
+        val missInputRes = missInputEngine.run(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+        )
+        assertEquals("handoff_required", missInputRes.getString("status"))
+        assertTrue(missInputRes.getBoolean("handoff_allowed"))
+        assertFalse(missInputRes.getBoolean("blocker_detected"))
+        assertEquals("find_search_input", missInputRes.getString("failed_step"))
+        assertEquals("E_NOT_FOUND", missInputRes.getString("failure_code"))
+        assertFalse("type_text" in missInputCalls)
+        assertFalse("ui_snapshot" in missInputCalls)
+
+        // 5) Required find_search_submit misses -> handoff_required(handoff_allowed=true) at find_search_submit
+        val missSubmitEngine = MacroEngine(
+            catalog = loadRealCatalog(),
+            isBlockedApp = { false },
+            loginWallKeywordsForPackage = { biliLoginKeywords },
+        ) { tool, args ->
+            when (tool) {
+                "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bms-1")
+                "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bms-2")
+                "ui_find" -> when {
+                    args.optString("desc") == "搜索" && args.optString("role") == "button" -> Envelope.ok(
+                        JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))),
+                        ctx("tv.danmaku.bili"),
+                        "bms-entry",
+                    )
+                    args.optString("role") == "input" -> Envelope.ok(
+                        JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-input"))),
+                        ctx("tv.danmaku.bili"),
+                        "bms-input",
+                    )
+                    else -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "not found"), ctx("tv.danmaku.bili"), "bms-miss")
+                }
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bms-click")
+                "type_text" -> Envelope.ok(JSONObject().put("committed", true).put("verified", true), ctx("tv.danmaku.bili"), "bms-type")
+                else -> error("搜索提交按钮未命中时应立即 handoff，不得继续执行：$tool")
+            }
+        }
+        val missSubmitRes = missSubmitEngine.run(
+            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+        )
+        assertEquals("handoff_required", missSubmitRes.getString("status"))
+        assertTrue(missSubmitRes.getBoolean("handoff_allowed"))
+        assertFalse(missSubmitRes.getBoolean("blocker_detected"))
+        assertEquals("find_search_submit", missSubmitRes.getString("failed_step"))
+        assertEquals("E_NOT_FOUND", missSubmitRes.getString("failure_code"))
+
+        // 6) Ambiguous search_input (2 matches -> save_ref not written) fails closed instead of false-completing
         val ambigCalls = mutableListOf<String>()
         val ambigEngine = MacroEngine(
             catalog = loadRealCatalog(),
@@ -1640,23 +1752,19 @@ class MacroEngineExecutionTest {
                     else -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "not found"), ctx("tv.danmaku.bili"), "bsa-miss")
                 }
                 "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bsa-click")
-                "ui_snapshot" -> Envelope.ok(
-                    JSONObject().put("blocking_overlay", false).put("count", 1).put("elements", JSONArray()),
-                    ctx("tv.danmaku.bili"),
-                    "bsa-snap",
-                )
-                else -> error("多候选 input 不得调用 type_text：$tool")
+                else -> error("多候选 input 未写入 ref 时不得继续执行：$tool")
             }
         }
-        val ambigRes = ambigEngine.run(
-            JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
-        )
-        assertEquals("completed", ambigRes.getString("status"))
-        assertFalse("type_text" in ambigCalls)
-        val ambigSkipped = (0 until ambigRes.getJSONArray("skipped_steps").length()).map {
-            ambigRes.getJSONArray("skipped_steps").getString(it)
+        try {
+            ambigEngine.run(
+                JSONObject().put("name", "bili_search_prepare").put("params", JSONObject().put("keyword", "东京三日游")),
+            )
+            fail("多候选 search_input 缺失 ref 绝不能假完成，应抛 E_STALE_REF")
+        } catch (e: GatewayError) {
+            assertEquals(ErrorCode.E_STALE_REF, e.code)
+            assertFalse("type_text" in ambigCalls)
+            assertFalse("ui_snapshot" in ambigCalls)
         }
-        assertTrue("type_search_keyword" in ambigSkipped)
     }
 
     @Test
@@ -1682,16 +1790,24 @@ class MacroEngineExecutionTest {
         assertTrue(blockerRes.getBoolean("handoff_allowed"))
         assertEquals(listOf("foreground_app"), blockerCalls)
 
-        // 2) LOGIN_WALL on snapshot
+        // 2) LOGIN_WALL on snapshot after core search chain completes
         val loginEngine = MacroEngine(
             catalog = loadRealCatalog(),
             isBlockedApp = { false },
             loginWallKeywordsForPackage = { biliLoginKeywords },
-        ) { tool, _ ->
+        ) { tool, args ->
             when (tool) {
                 "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bsl-1")
                 "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bsl-2")
-                "ui_find" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "miss"), ctx("tv.danmaku.bili"), "bsl-3")
+                "ui_find" -> when {
+                    args.optString("text") == "暂不开启" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "miss"), ctx("tv.danmaku.bili"), "bsl-3p")
+                    args.optString("desc") == "搜索" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))), ctx("tv.danmaku.bili"), "bsl-3e")
+                    args.optString("role") == "input" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-in"))), ctx("tv.danmaku.bili"), "bsl-3i")
+                    args.optString("text") == "搜索" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-sub"))), ctx("tv.danmaku.bili"), "bsl-3s")
+                    else -> error("unexpected ui_find: $args")
+                }
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bsl-click")
+                "type_text" -> Envelope.ok(JSONObject().put("committed", true).put("verified", true), ctx("tv.danmaku.bili"), "bsl-type")
                 "ui_snapshot" -> Envelope.ok(
                     JSONObject()
                         .put("blocking_overlay", false)
@@ -1709,7 +1825,7 @@ class MacroEngineExecutionTest {
         assertEquals("LOGIN_WALL", loginRes.getString("failure_code"))
         assertTrue(loginRes.getBoolean("blocker_detected"))
 
-        // 3) E_BLOCKED on type_text (even with skip_if_ref_missing=true) must abort zero-handoff
+        // 3) E_BLOCKED on type_text must abort zero-handoff
         val blockedCalls = mutableListOf<String>()
         val blockedEngine = MacroEngine(
             catalog = loadRealCatalog(),
@@ -1720,11 +1836,13 @@ class MacroEngineExecutionTest {
             when (tool) {
                 "foreground_app" -> Envelope.ok(JSONObject().put("package", "com.android.launcher"), ctx("com.android.launcher"), "bst-1")
                 "app_launch", "wait_for" -> Envelope.ok(JSONObject().put("met", true), ctx("tv.danmaku.bili"), "bst-2")
-                "ui_find" -> if (args.optString("role") == "input") {
-                    Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-in"))), ctx("tv.danmaku.bili"), "bst-3")
-                } else {
-                    Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "miss"), ctx("tv.danmaku.bili"), "bst-3m")
+                "ui_find" -> when {
+                    args.optString("text") == "暂不开启" -> Envelope.err(GatewayError(ErrorCode.E_NOT_FOUND, "miss"), ctx("tv.danmaku.bili"), "bst-3m")
+                    args.optString("desc") == "搜索" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-entry"))), ctx("tv.danmaku.bili"), "bst-3e")
+                    args.optString("role") == "input" -> Envelope.ok(JSONObject().put("matches", JSONArray().put(JSONObject().put("ref", "e-in"))), ctx("tv.danmaku.bili"), "bst-3i")
+                    else -> error("安全终态后严禁继续执行 ui_find：$args")
                 }
+                "ui_action" -> Envelope.ok(JSONObject().put("clicked", true), ctx("tv.danmaku.bili"), "bst-click")
                 "type_text" -> Envelope.err(
                     GatewayError(ErrorCode.E_BLOCKED, "输入目标处于敏感黑名单", channel = "safety"),
                     ctx("com.eg.android.AlipayGphone"),

@@ -323,33 +323,39 @@ class MacroCatalogAssetTest {
             "bili_search_prepare 的所有 wait_for(idle) 应为 optional=true",
             biliSearch.steps.filter { it.tool == "wait_for" && it.argsTemplate.optString("condition") == "idle" }.all { it.optional },
         )
-        assertTrue(
-            "bili_search_prepare 的 ui_action 必须配置 skip_if_ref_missing=true",
-            biliSearch.steps.filter { it.tool == "ui_action" }.all { it.skipIfRefMissing },
-        )
+        val biliDismissFind = biliSearch.steps.first { it.id == "find_dismiss_push_prompt" }
+        assertTrue(biliDismissFind.optional)
+        assertEquals("dismiss_push", biliDismissFind.saveRef)
+        assertTrue(biliSearch.steps.first { it.id == "dismiss_push_prompt" }.skipIfRefMissing)
+
+        // 核心 6 步搜索步骤必须为必填（禁止 optional / skip_if_ref_missing 导致首页假完成）
         val biliSearchEntry = biliSearch.steps.first { it.id == "find_search_entry" }
-        assertTrue(biliSearchEntry.optional)
+        assertFalse("find_search_entry 为核心步骤必须必填", biliSearchEntry.optional)
         assertEquals("button", biliSearchEntry.argsTemplate.optString("role"))
         assertEquals("搜索", biliSearchEntry.argsTemplate.optString("desc"))
         assertFalse(biliSearchEntry.argsTemplate.optBoolean("scroll_search", true))
         assertEquals("search_entry", biliSearchEntry.saveRef)
+        assertFalse("open_search_entry 为核心步骤不得 skip_if_ref_missing", biliSearch.steps.first { it.id == "open_search_entry" }.skipIfRefMissing)
+
         val biliSearchInput = biliSearch.steps.first { it.id == "find_search_input" }
-        assertTrue(biliSearchInput.optional)
+        assertFalse("find_search_input 为核心步骤必须必填", biliSearchInput.optional)
         assertEquals("input", biliSearchInput.argsTemplate.optString("role"))
         assertFalse(biliSearchInput.argsTemplate.optBoolean("scroll_search", true))
         assertEquals("search_input", biliSearchInput.saveRef)
         val biliTypeStep = biliSearch.steps.first { it.id == "type_search_keyword" }
         assertEquals("type_text", biliTypeStep.tool)
-        assertTrue(biliTypeStep.skipIfRefMissing)
+        assertFalse("type_search_keyword 为核心步骤不得 skip_if_ref_missing", biliTypeStep.skipIfRefMissing)
         assertEquals("{{ref:search_input}}", biliTypeStep.argsTemplate.optString("ref"))
         assertEquals("{{keyword}}", biliTypeStep.argsTemplate.optString("text"))
         assertEquals("replace", biliTypeStep.argsTemplate.optString("mode"))
+
         val biliSearchSubmit = biliSearch.steps.first { it.id == "find_search_submit" }
-        assertTrue(biliSearchSubmit.optional)
+        assertFalse("find_search_submit 为核心步骤必须必填", biliSearchSubmit.optional)
         assertEquals("button", biliSearchSubmit.argsTemplate.optString("role"))
         assertEquals("搜索", biliSearchSubmit.argsTemplate.optString("text"))
         assertFalse(biliSearchSubmit.argsTemplate.optBoolean("scroll_search", true))
         assertEquals("search_submit", biliSearchSubmit.saveRef)
+        assertFalse("submit_search 为核心步骤不得 skip_if_ref_missing", biliSearch.steps.first { it.id == "submit_search" }.skipIfRefMissing)
         assertFalse("搜索不应命中危险/确认词", safetyPolicy.containsProtectedActionKeyword("搜索"))
         val biliSearchSnap = biliSearch.steps.first { it.id == "read_results_snapshot" }
         assertTrue(biliSearchSnap.captureAsFinalSnapshot)
@@ -419,13 +425,16 @@ class MacroCatalogAssetTest {
                     findStepBySlot[step.saveRef] = step
                 }
                 if (step.tool == "ui_action") {
-                    assertTrue("${spec.id}/${step.id} ui_action 必须启用 skip_if_ref_missing", step.skipIfRefMissing)
                     val referencedSlots = MacroContract.extractReferencedRefSlots(step.argsTemplate)
                     assertTrue("${spec.id}/${step.id} ui_action 必须引用前序 save_ref 槽位", referencedSlots.isNotEmpty())
                     for (slot in referencedSlots) {
                         val sourceFind = findStepBySlot[slot]
                         assertNotNull("${spec.id}/${step.id} 引用的槽位 $slot 缺少 ui_find 来源", sourceFind)
-                        assertTrue("${spec.id}/${sourceFind!!.id} 必须为 optional=true", sourceFind.optional)
+                        assertEquals(
+                            "${spec.id}/${step.id} skip_if_ref_missing 必须与前序 ${sourceFind!!.id}.optional 保持一致",
+                            sourceFind.optional,
+                            step.skipIfRefMissing,
+                        )
                         assertEquals("${spec.id}/${sourceFind.id} 必须指定 role=button", "button", sourceFind.argsTemplate.optString("role"))
                         assertFalse(
                             "${spec.id}/${sourceFind.id} 必须显式配置 scroll_search=false",
@@ -452,13 +461,16 @@ class MacroCatalogAssetTest {
                     }
                 }
                 if (step.tool == "type_text") {
-                    assertTrue("${spec.id}/${step.id} type_text 必须启用 skip_if_ref_missing", step.skipIfRefMissing)
                     val referencedSlots = MacroContract.extractReferencedRefSlots(step.argsTemplate)
                     assertTrue("${spec.id}/${step.id} type_text 必须引用前序 save_ref 槽位", referencedSlots.isNotEmpty())
                     for (slot in referencedSlots) {
                         val sourceFind = findStepBySlot[slot]
                         assertNotNull("${spec.id}/${step.id} 引用的槽位 $slot 缺少 ui_find 来源", sourceFind)
-                        assertTrue("${spec.id}/${sourceFind!!.id} 必须为 optional=true", sourceFind.optional)
+                        assertEquals(
+                            "${spec.id}/${step.id} skip_if_ref_missing 必须与前序 ${sourceFind!!.id}.optional 保持一致",
+                            sourceFind.optional,
+                            step.skipIfRefMissing,
+                        )
                         assertEquals("${spec.id}/${sourceFind.id} 必须指定 role=input", "input", sourceFind.argsTemplate.optString("role"))
                         assertFalse(
                             "${spec.id}/${sourceFind.id} 必须显式配置 scroll_search=false",
