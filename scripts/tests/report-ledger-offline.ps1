@@ -366,6 +366,41 @@ time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,d
         Assert-True ($null -ne $realStageParsed.stage_breakdown) '真实 ledger.csv JSON 缺少 stage_breakdown'
     }
 
+    Test-Case 'uncached_tokens_failure_buckets_and_macro_batch_subcategory' {
+        Assert-True ((Get-LedgerTaskCategory 'm3-daily-batch-morning-20261205-200000') -ceq 'macro') 'm3-daily-batch-* 应归类为 macro'
+        Assert-True ((Get-LedgerMacroSubcategory 'm3-daily-batch-morning-20261205-200000') -ceq 'macro:batch') 'm3-daily-batch-* 应归类为 macro:batch'
+
+        Assert-True ((Get-LedgerFailureBucket -Result 'success' -FailReason '' -Slug 'm3-ok') -ceq '') 'success 不应落入失败桶'
+        Assert-True ((Get-LedgerFailureBucket -Result 'fail' -FailReason 'safety-denied' -Slug 'm3-x') -ceq 'policy_refusal') 'safety-denied 应归 policy_refusal'
+        Assert-True ((Get-LedgerFailureBucket -Result 'timeout' -FailReason 'confirm-timeout' -Slug 'p0-x') -ceq 'policy_refusal') 'confirm-timeout 即使 result=timeout 也应归 policy_refusal'
+        Assert-True ((Get-LedgerFailureBucket -Result 'fail' -FailReason 'perm-missing' -Slug 'stage6b3a-notif-unauth-20261128') -ceq 'policy_refusal') '负例 perm-missing 应归 policy_refusal'
+        Assert-True ((Get-LedgerFailureBucket -Result 'fail' -FailReason 'perm-missing' -Slug 'm3-daily-notifications-20261205') -ceq 'runtime_failure') '日常意外 perm-missing 应归 runtime_failure'
+        Assert-True ((Get-LedgerFailureBucket -Result 'fail' -FailReason 'verify-fail' -Slug 'm3-x') -ceq 'runtime_failure') 'verify-fail 应归 runtime_failure'
+        Assert-True ((Get-LedgerFailureBucket -Result 'timeout' -FailReason 'dispatch-timeout' -Slug 'm3-x') -ceq 'unknown_interrupted') 'timeout 应归 unknown_interrupted'
+        Assert-True ((Get-LedgerFailureBucket -Result 'fail' -FailReason 'reported-fail' -Slug 'm3-x' -Note 'executor=gateway | in-flight-tool-interrupted') -ceq 'unknown_interrupted') 'in-flight-tool-interrupted 应归 unknown_interrupted'
+
+        $bucketCsvPath = Join-Path $scratch 'ledger-buckets.csv'
+        @"
+time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason
+2026-12-05T10:00:00,m3-daily-batch-morning-20261205,1,codex,,4,60000,300,45000,0,,30,success,,,,
+2026-12-05T10:05:00,m3-xhs-1,1,codex,,1,10000,100,15000,0,,20,success,,,,
+2026-12-05T10:10:00,stage6b3a-notif-neg-test,1,codex,,1,10000,50,5000,0,,14,fail,,,,perm-missing
+2026-12-05T10:15:00,m3-daily-bili-err,1,codex,,1,20000,100,10000,0,,25,fail,,,,verify-fail
+2026-12-05T10:20:00,m3-daily-timeout,1,codex,,1,,,,,,180,timeout,,,,dispatch-timeout
+"@ | Set-Content -LiteralPath $bucketCsvPath -Encoding utf8
+
+        $bData = Get-LedgerReportData -Path $bucketCsvPath -BrainFilter 'codex'
+        $ov = $bData.overall
+        Assert-True ($ov.total_cache_read -eq 75000) "total_cache_read 应为 75000，实际 $($ov.total_cache_read)"
+        Assert-True ($ov.total_uncached_in_tok -eq 30000) "total_uncached_in_tok 应为 30000（含 cache_read>in_tok 钳制为 0），实际 $($ov.total_uncached_in_tok)"
+        Assert-True ($ov.avg_uncached_in_tok -eq 7500) "avg_uncached_in_tok 应为 7500，实际 $($ov.avg_uncached_in_tok)"
+        Assert-True ($ov.policy_refusal -eq 1 -and $ov.runtime_failure -eq 1 -and $ov.unknown_interrupted -eq 1) '失败三分层计数不符'
+        Assert-True ($ov.success_rate_pct -eq 40.0 -and $ov.operational_success_rate_pct -eq 50.0) "operational_success_rate_pct 应为 50.0，实际 $($ov.operational_success_rate_pct)"
+
+        $batchSub = @($bData.macro_breakdown | Where-Object { $_.category -ceq 'macro:batch' })[0]
+        Assert-True ($null -ne $batchSub -and $batchSub.runs -eq 1 -and $batchSub.total_uncached_in_tok -eq 15000) 'macro:batch 子类统计不符'
+    }
+
     Write-Host "report ledger offline: $passed passed, 0 failed"
 }
 finally {

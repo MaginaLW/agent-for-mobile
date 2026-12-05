@@ -58,10 +58,10 @@ class SkillPackAssetAndLookupTest {
 
         val byPrefix = pack.deeplinks.associateBy { it.prefix }
         assertEquals("2026-07-16", byPrefix["xhsdiscover://search/result"]?.verified)
+        assertEquals("2026-12-05", byPrefix["taobao://s.taobao.com"]?.verified)
         for (unverifiedPrefix in listOf(
             "xhsdiscover://",
             "taobao://",
-            "taobao://s.taobao.com",
             "openapp.jdmobile://",
             "openapp.jdmobile://virtual",
             "tmall://",

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 <#
 手机执行 harness · 派单 wrapper
 设计：docs/specs/2026-07-17-执行harness-design.md（§4–§7）
@@ -24,12 +24,16 @@ param(
     [string]$Confirm,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')][string]$ExpectedDeviceSerial,
     [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedGatewaySha256,
+    [string]$Serial = '',
+    [ValidateRange(0, 65535)][int]$LocalPort = 0,
     [switch]$DryRun
 )
 
 $ExecutorWasExplicit = $PSBoundParameters.ContainsKey('Executor')
 $BrainWasExplicit = $PSBoundParameters.ContainsKey('Brain')
 $ModelWasExplicit = $PSBoundParameters.ContainsKey('Model')
+$SerialWasExplicit = $PSBoundParameters.ContainsKey('Serial')
+$LocalPortWasExplicit = $PSBoundParameters.ContainsKey('LocalPort')
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 [Console]::InputEncoding = [Text.Encoding]::UTF8
@@ -45,6 +49,12 @@ $TracesDir    = Join-Path $RepoRoot 'docs\runs\traces'
 $LedgerPath   = Join-Path $RepoRoot 'docs\runs\ledger.csv'
 $ProfileHelperPath = Join-Path $PSScriptRoot 'lib\dispatch-profile.ps1'
 . $ProfileHelperPath
+if ($SerialWasExplicit) {
+    $Serial = Assert-GatewayValidSerial -Serial $Serial
+}
+if ($LocalPort -ne 0 -and ($LocalPort -lt 1024 -or $LocalPort -gt 65535)) {
+    throw "本地转发端口（-LocalPort）必须在 1024..65535 范围内（实际：$LocalPort）。"
+}
 $ForensicsHelperPath = Join-Path $PSScriptRoot 'lib\dispatch-forensics.ps1'
 . $ForensicsHelperPath
 $LockHelperPath = Join-Path $PSScriptRoot 'lib\dispatch-lock.ps1'
@@ -188,6 +198,15 @@ if ($landscapePrepare -and -not $DryRun -and (-not $ExpectedDeviceSerial -or -no
 if (-not $landscapePrepare -and ($ExpectedDeviceSerial -or $ExpectedGatewaySha256)) {
     throw '设备与 APK 参数只适用于带横屏准备标记的任务。'
 }
+if ($landscapePrepare) {
+    if ($SerialWasExplicit -and $ExpectedDeviceSerial -and ($Serial -cne $ExpectedDeviceSerial)) {
+        throw "横屏就位参数冲突：-Serial 与 -ExpectedDeviceSerial 不一致。"
+    }
+    if ($LocalPort -ne 0 -and ($LocalPort -ne 8848 -or [int](Get-GatewayPreflightPort) -ne 8848)) {
+        throw "横屏就位仅支持固定本地网关端口 8848（收到 -LocalPort $LocalPort）。"
+    }
+}
+$effectiveLocalPort = if ($LocalPort -gt 0) { $LocalPort } else { [int](Get-GatewayPreflightPort) }
 
 # slug 直接拼进 trace/pause 文件名（$base）与台账行。四个来源里有两个不是本机人手打的：
 # 暂停件的 meta 与任务卡文件名。带上路径分隔符或 .. 就能把 trace 写到 docs/runs 之外，
@@ -214,7 +233,17 @@ if ($DryRun) {
         Replace('{{DEVICE}}', '<dry-run-no-device>')
     $prompt = $preamble + "`n`n" + $TaskText
     $dryModel = if ($Brain -eq 'codex' -and -not $ModelWasExplicit) { '<codex-default>' } else { $Model }
+    $drySerial = if ($landscapePrepare) {
+        if ($SerialWasExplicit) { ConvertTo-GatewayRedactedEndpointText -Text $Serial }
+        elseif ($ExpectedDeviceSerial) { ConvertTo-GatewayRedactedEndpointText -Text $ExpectedDeviceSerial }
+        else { '<landscape-expected-serial>' }
+    }
+    elseif ($SerialWasExplicit) {
+        ConvertTo-GatewayRedactedEndpointText -Text $Serial
+    }
+    else { '<auto-detect>' }
     Write-Host "[DryRun] executor=$Executor brain=$Brain slug=$Slug leg=$Leg model=$dryModel budget=订阅通道/无 API 硬上限 timeout=${TimeoutMin}min"
+    Write-Host "[DryRun] serial=$drySerial local_port=$effectiveLocalPort remote_port=$(Get-GatewayDevicePort)"
     Write-Host "[DryRun] MCP config：$McpConfig"
     Write-Host "[DryRun] allowed tools：$AllowedTools"
     Write-Host "[DryRun] preamble：$PreamblePath"
@@ -895,9 +924,40 @@ try {
         . (Join-Path $PSScriptRoot 'lib\dispatch-landscape.ps1')
         try {
             $adb = Get-Command adb -CommandType Application -ErrorAction Stop | Select-Object -First 1
-            $landscapeDevice = @{ AdbPath = $adb.Source; Serial = $ExpectedDeviceSerial }
+            $effectiveLandscapeSerial = if ($SerialWasExplicit) { $Serial } else { $ExpectedDeviceSerial }
+            $landscapeDevice = @{ AdbPath = $adb.Source; Serial = $effectiveLandscapeSerial }
             # 现有派单预检和收尾调用同一固定序列号；即使中途换线也不会落到另一台设备。
-            function Invoke-LandscapeAdb { & $landscapeDevice.AdbPath -s $landscapeDevice.Serial @args }
+            function Invoke-LandscapeAdb {
+                $globalSelectFlags = @('-s', '-t', '-H', '-P', '-L', '-d', '-e')
+                $rawArgs = @($args | ForEach-Object { [string]$_ })
+                $startIdx = 0
+                if ($rawArgs.Count -ge 1 -and $rawArgs[0] -ceq '-s') {
+                    if ($rawArgs.Count -lt 2 -or [string]$rawArgs[1] -cne $landscapeDevice.Serial) {
+                        throw "横屏就位拒绝跨设备 ADB 调用。"
+                    }
+                    $startIdx = 2
+                }
+                elseif ($rawArgs.Count -ge 1 -and (($globalSelectFlags -ccontains $rawArgs[0]) -or ($rawArgs[0] -cmatch '\A-[stHPLde].+'))) {
+                    throw "横屏就位拒绝额外 ADB 全局目标/服务选项：$($rawArgs[0])"
+                }
+
+                for ($i = $startIdx; $i -lt $rawArgs.Count; $i++) {
+                    $tok = $rawArgs[$i]
+                    if (($globalSelectFlags -ccontains $tok) -or ($tok -cmatch '\A-[stHPLde].+') -or $tok -ceq '--one-device' -or $tok.StartsWith('--one-device=', [StringComparison]::Ordinal)) {
+                        throw "横屏就位拒绝额外 ADB 全局目标/服务选项：$tok"
+                    }
+                    if (-not $tok.StartsWith('-', [StringComparison]::Ordinal)) {
+                        break
+                    }
+                }
+
+                if ($startIdx -eq 2) {
+                    & $landscapeDevice.AdbPath @rawArgs
+                }
+                else {
+                    & $landscapeDevice.AdbPath -s $landscapeDevice.Serial @rawArgs
+                }
+            }
             $preflightAdb = 'Invoke-LandscapeAdb'
             $landscapeBaseline = Get-LandscapeStartBaseline -Device $landscapeDevice -AdbCommand $preflightAdb -ExpectedGatewaySha256 $ExpectedGatewaySha256
         }
@@ -908,7 +968,12 @@ try {
             exit 4
         }
     }
-    $preflightState = Ensure-GatewayPreflightReady -ConfigPath $profile.McpConfigPath -AdbCommand $preflightAdb -SkipAccessibilityRebind:$landscapePrepare
+    $preflightSerial = if ($landscapePrepare) { $landscapeDevice.Serial } else { $Serial }
+    $preflightHasExplicitSerial = $landscapePrepare -or $SerialWasExplicit
+    $preflightState = Ensure-GatewayPreflightReady -ConfigPath $profile.McpConfigPath -AdbCommand $preflightAdb `
+        -Serial $preflightSerial -HasExplicitSerial:$preflightHasExplicitSerial `
+        -Port $effectiveLocalPort -RemotePort (Get-GatewayDevicePort) `
+        -SkipAccessibilityRebind:$landscapePrepare
     $pf = $preflightState.Problem
     if ($pf) {
         if ($landscapePrepare) {
@@ -922,10 +987,17 @@ try {
         exit 4
     }
 
-    $serial = if ($landscapePrepare) { '宿主已核实 PA2553' } else { "$(& adb get-serialno 2>$null)".Trim() }
-    if (-not $serial) { $serial = 'unknown' }
+    $deviceLabel = if ($landscapePrepare) {
+        '宿主已核实 PA2553'
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace([string]$preflightState.LogicalDeviceId)) {
+        [string]$preflightState.LogicalDeviceId
+    }
+    else {
+        'unknown'
+    }
     $preamble = $preambleTemplate.Replace('{{BUDGET_POLICY}}', $budgetPolicy).
-        Replace('{{DEVICE}}', $serial)
+        Replace('{{DEVICE}}', $deviceLabel)
     $prompt = $preamble + "`n`n" + $TaskText
     New-Item -ItemType Directory -Force -Path $TracesDir | Out-Null
 
@@ -950,7 +1022,7 @@ try {
     $codexWorkspace = Join-Path $codexWorkspaceParent ([guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $codexWorkspace | Out-Null
     $launchSpec = New-DispatchCodexLaunchSpec -Profile $profile -ConfigPath $McpConfig `
-        -WorkspacePath $codexWorkspace -Model $Model -ModelWasExplicit $ModelWasExplicit -Leg $Leg -WeChatLandscapePrepare:$landscapePrepare
+        -WorkspacePath $codexWorkspace -Model $Model -ModelWasExplicit $ModelWasExplicit -Leg $Leg -GatewayPort $(if ($LocalPort -gt 0) { [int]$preflightState.Port } else { 0 }) -WeChatLandscapePrepare:$landscapePrepare
     $brainExecutable = $launchSpec.Executable
     $argList = $launchSpec.Arguments
     $launchWorkingDirectory = $codexWorkspace
@@ -1161,6 +1233,10 @@ try {
     if ('mcp-transport-failure' -in $policyProblems) {
         try {
             $snapshot = Get-GatewayTransportHealthSnapshot -AdbCommand $preflightAdb `
+                -Serial ([string]$preflightState.Serial) `
+                -TransportType ([string]$preflightState.TransportType) `
+                -HardwareSerial ([string]$preflightState.HardwareSerial) `
+                -Port $effectiveLocalPort `
                 -PreflightState $preflightState -Slug $Slug -Leg $Leg -Executor $Executor `
                 -Brain $Brain -TraceFile "$base.jsonl" -LandscapePrepare:$landscapePrepare
             $candidateSnapshotPath = Join-Path $TracesDir "$base.transport-health.json"

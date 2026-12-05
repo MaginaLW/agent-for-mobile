@@ -19,6 +19,8 @@
     "recorder_readonly_prepare.json",
     "browser_readonly_prepare.json",
     "music_readonly_prepare.json",
-    "douyin_readonly_prepare.json"
+    "douyin_readonly_prepare.json",
+    "bili_search_prepare.json",
+    "taobao_search_prepare.json"
   ]
 }

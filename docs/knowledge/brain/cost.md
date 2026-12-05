@@ -37,6 +37,14 @@
 - 抖音公开推荐流（`douyin_readonly_prepare` 6 步版日常编排）：**`21–40s / 52,606–53,920 in_tok`**（2026-11-29 `-Suite social` `40s / 52,606 in_tok`；2026-12-05 Wave 3 `21s / 53,920 in_tok`；另 11-29 单轮复测 r3 为 `44s / 52,579 in_tok`）。
 - 哔哩哔哩公开推荐流（`bili_readonly_feed_prepare` + 延迟「暂不开启」弹窗关闭 + 单次滚屏汇总 5 条）：2026-12-05 Wave 3 **`35s / 140,100 in_tok`**（对比 11-29 `-Suite social` `bili_readonly_prepare` `35s / 115,281 in_tok`）。
 - 微信 M0-4 截图分享发图全链（`share_file` Activity 落地校验 + OCR 点选「文件传输助手」+ `screen_capture` + 现场 `ConfirmOverlay`「允许」+ 发送后核对）：2026-12-05 **`59s / 263,403 in_tok`**（`stage7b-m04-wechat-screenshot-r2-20261205`，对比 M0.5 纯视觉基准 `305s` / `$2.01`）。
+- **阶段 9A `-Suite morning -SessionMode single-session` 单会话 A/B 实测对照（2026-12-05）**：
+  - `daily-20261205-220634-morning`（`single-session`，4 项全绿，`cold_started_and_stopped`，1 轮 / 8 次工具调用，0 `ConfirmOverlay`）：**`dispatch=1`、`46s`、`162,786 in_tok`（`137,472 cache_read` / `25,314 uncached_in_tok`，cache hit `84.4%`）、`906 out_tok`**。
+  - 对照阶段 8 `per-task` 同口径基线（`daily-20261205-165243-morning`：`dispatch=4`、`84s`、`209,997 in_tok`、`125,696 cache_read`、`84,301 uncached_in_tok`、`792 out_tok`）：派单数 **4→1（`-75.0%`）**、耗时 **`84s→46s`（`-45.2%`）**、总输入 token **`209,997→162,786`（`-22.5%`）**、未缓存输入 token **`84,301→25,314`（`-70.0%`）**。
+- **阶段 9B 搜索宏与微信受控工作流实测（2026-12-05 至 2026-12-06）**：
+  - 淘宝关键词检索（`taobao_search_prepare` + `taobao://s.taobao.com` 一步直达）：`47s / 176,463 in_tok`（`无线鼠标`，含 1 次补滚屏）与 **`30s / 61,626 in_tok`**（`降噪耳机`，单次宏直接出结果）。
+  - B 站关键词检索（`bili_search_prepare`，`Search Icon` 选择器修正并重装后于 2026-12-06 转正）：**`47s / 133,807 in_tok`**（`26,415 uncached_in_tok`，`东京三日游` 单次宏 `completed` 直达搜索页，对比修正前大脑兜底 `92s / 279,783 in_tok` 与 `66s / 312,360 in_tok` 耗时降约 `49%`、总输入 token 降约 `52%`）。
+  - `-Suite search -Keyword "降噪耳机"`（3 项串行 `per-task` 全绿）：2026-12-05 累计 **`141s / 501,618 in_tok / 93,426 uncached_in_tok / 2,170 out_tok`**（`xhs` `45s / 127,632`；`bili-search` 修正前兜底 `66s / 312,360`；`taobao-search` `30s / 61,626`）。
+  - 微信受控快捷工作流 `run-wechat-controlled.ps1 -Action send-text`（PA2553 横屏「文件传输助手」+ `IME_CURSOR_ANCHOR` + `ime_commit_ocr` + 现场 `ConfirmOverlay`，2026-12-06）：**`109s / 274,110 in_tok`（`16,446 uncached_in_tok` / `257,664 cache_read` / `930 out_tok`）**，`confirmed_and_verified` 全链闭环。
 - 持续校准入口：`scripts/report-ledger.ps1`（支持 `-ByMacro`、`-ByPeriod daily|weekly`、`-ByStage`、`-RecentDays` 与 `-JsonSummary`）与 `scripts/report-daily-dashboard.ps1`（本地日常只读仪表盘汇总）。
 
 ## 结论（M0 发现 #12，可行性级别）

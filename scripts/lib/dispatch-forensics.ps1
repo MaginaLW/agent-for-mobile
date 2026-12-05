@@ -58,10 +58,23 @@ function Test-GatewayAccessibilityComponentBound {
     return $false
 }
 
+function ConvertTo-ForensicsRedactedEndpoint {
+    param([AllowNull()][AllowEmptyString()][string]$Text = '')
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    return [regex]::Replace(
+        $Text,
+        '(?<![0-9.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}:\d{1,5}(?!\d)',
+        '<wireless-endpoint>'
+    )
+}
+
 function Get-GatewayTransportHealthSnapshot {
     [CmdletBinding()]
     param(
         [string]$AdbCommand = 'adb',
+        [AllowEmptyString()][string]$Serial = '',
+        [AllowEmptyString()][string]$TransportType = '',
+        [AllowEmptyString()][string]$HardwareSerial = '',
         [int]$Port = 0,
         [ValidateRange(1, 30)][int]$HealthTimeoutSec = 2,
         [AllowNull()]$PreflightState = $null,
@@ -93,7 +106,46 @@ function Get-GatewayTransportHealthSnapshot {
         if ($null -ne $startedProp) { $preflightStarted = [bool]$startedProp.Value }
         $fwdProp = $PreflightState.PSObject.Properties['PortForwarded']
         if ($null -ne $fwdProp) { $preflightForwarded = [bool]$fwdProp.Value }
+        if ([string]::IsNullOrWhiteSpace($Serial)) {
+            $serialProp = $PreflightState.PSObject.Properties['Serial']
+            if ($null -ne $serialProp -and $null -ne $serialProp.Value) { $Serial = [string]$serialProp.Value }
+        }
+        if ([string]::IsNullOrWhiteSpace($TransportType)) {
+            $ttProp = $PreflightState.PSObject.Properties['TransportType']
+            if ($null -ne $ttProp -and $null -ne $ttProp.Value) { $TransportType = [string]$ttProp.Value }
+        }
+        if ([string]::IsNullOrWhiteSpace($HardwareSerial)) {
+            $hwProp = $PreflightState.PSObject.Properties['HardwareSerial']
+            if ($null -ne $hwProp -and $null -ne $hwProp.Value) { $HardwareSerial = [string]$hwProp.Value }
+        }
     }
+
+    $adbPrefix = @()
+    if (-not [string]::IsNullOrWhiteSpace($Serial)) {
+        if (Get-Command Assert-GatewayValidSerial -ErrorAction SilentlyContinue) {
+            $Serial = Assert-GatewayValidSerial -Serial $Serial
+        }
+        elseif ($Serial -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z' -or $Serial.Contains('..', [StringComparison]::Ordinal)) {
+            throw '设备序列号（-Serial）格式非法。'
+        }
+        $adbPrefix = @('-s', $Serial)
+    }
+
+    if ([string]::IsNullOrWhiteSpace($TransportType)) {
+        if (-not [string]::IsNullOrWhiteSpace($Serial)) {
+            if ($Serial -cmatch '\A(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}:\d{1,5}\z' -or
+                $Serial.Contains('._adb-tls-connect._tcp', [StringComparison]::OrdinalIgnoreCase)) {
+                $TransportType = 'wireless'
+            }
+            else {
+                $TransportType = 'usb'
+            }
+        }
+        else {
+            $TransportType = 'default'
+        }
+    }
+    $safeHardwareSerial = ConvertTo-ForensicsRedactedEndpoint -Text $HardwareSerial
 
     # 1. adb_forward 探针
     $adbForward = [ordered]@{
@@ -106,12 +158,14 @@ function Get-GatewayTransportHealthSnapshot {
     }
     try {
         $global:LASTEXITCODE = 0
-        $fwdOut = @(& $AdbCommand forward --list 2>&1 | ForEach-Object { "$_" })
+        $fwdOut = @(& $AdbCommand @adbPrefix forward --list 2>&1 | ForEach-Object { "$_" })
         $fwdExit = $LASTEXITCODE
         $adbForward.exit_code = $fwdExit
         if ($fwdExit -eq 0) {
             $fwdLines = @($fwdOut | ForEach-Object { $_.Trim() -replace '\s+', ' ' } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-            $portMappings = @($fwdLines | Where-Object { $_ -match "(?:^|\s)tcp:$Port(?:\s|$)" })
+            $portMappings = @($fwdLines |
+                Where-Object { $_ -match "(?:^|\s)tcp:$Port(?:\s|$)" } |
+                ForEach-Object { ConvertTo-ForensicsRedactedEndpoint -Text $_ })
             $adbForward.probe_ok = $true
             $adbForward.total_count = $fwdLines.Count
             $adbForward.port_mappings = @($portMappings)
@@ -119,12 +173,13 @@ function Get-GatewayTransportHealthSnapshot {
         }
         else {
             $errLine = @($fwdOut | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' '
-            $adbForward.error = if ($errLine) { $errLine } else { "adb forward --list exited with $fwdExit" }
+            $safeErr = ConvertTo-ForensicsRedactedEndpoint -Text $errLine
+            $adbForward.error = if ($safeErr) { $safeErr } else { "adb forward --list exited with $fwdExit" }
         }
     }
     catch {
         $adbForward.probe_ok = $false
-        $adbForward.error = $_.Exception.Message
+        $adbForward.error = ConvertTo-ForensicsRedactedEndpoint -Text $_.Exception.Message
     }
 
     # 2. /health 探针（不带 Authorization 头）
@@ -146,6 +201,7 @@ function Get-GatewayTransportHealthSnapshot {
         else {
             $handler = [Net.Http.HttpClientHandler]::new()
             $handler.UseProxy = $false
+            $handler.AllowAutoRedirect = $false
             $client = [Net.Http.HttpClient]::new($handler)
             $client.Timeout = [TimeSpan]::FromSeconds($HealthTimeoutSec)
         }
@@ -176,7 +232,12 @@ function Get-GatewayTransportHealthSnapshot {
         error = $null
     }
     try {
-        $svcState = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand
+        $svcState = if (-not [string]::IsNullOrWhiteSpace($Serial)) {
+            Get-GatewayForegroundServiceState -AdbCommand $AdbCommand -Serial $Serial
+        }
+        else {
+            Get-GatewayForegroundServiceState -AdbCommand $AdbCommand
+        }
         $gatewayService.state = $svcState
         $gatewayService.probe_ok = ($svcState -in @('foreground', 'absent'))
         if ($svcState -eq 'unknown') {
@@ -186,7 +247,7 @@ function Get-GatewayTransportHealthSnapshot {
     catch {
         $gatewayService.probe_ok = $false
         $gatewayService.state = 'unknown'
-        $gatewayService.error = $_.Exception.Message
+        $gatewayService.error = ConvertTo-ForensicsRedactedEndpoint -Text $_.Exception.Message
     }
 
     # 4. accessibility 探针（settings + dumpsys bound section 摘要，不记录窗口节点文本）
@@ -206,7 +267,7 @@ function Get-GatewayTransportHealthSnapshot {
     }
     try {
         $global:LASTEXITCODE = 0
-        $enabledOut = @(& $AdbCommand shell settings get secure enabled_accessibility_services 2>&1 | ForEach-Object { "$_" })
+        $enabledOut = @(& $AdbCommand @adbPrefix shell settings get secure enabled_accessibility_services 2>&1 | ForEach-Object { "$_" })
         $enabledExit = $LASTEXITCODE
         $accessibility.enabled_exit_code = $enabledExit
         if ($enabledExit -eq 0) {
@@ -220,17 +281,18 @@ function Get-GatewayTransportHealthSnapshot {
         }
         else {
             $errMsg = @($enabledOut | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' '
-            $accessibility.enabled_error = if ($errMsg) { $errMsg } else { "settings get secure enabled_accessibility_services exited with $enabledExit" }
+            $safeErrMsg = ConvertTo-ForensicsRedactedEndpoint -Text $errMsg
+            $accessibility.enabled_error = if ($safeErrMsg) { $safeErrMsg } else { "settings get secure enabled_accessibility_services exited with $enabledExit" }
         }
     }
     catch {
         $accessibility.enabled_query_ok = $false
-        $accessibility.enabled_error = $_.Exception.Message
+        $accessibility.enabled_error = ConvertTo-ForensicsRedactedEndpoint -Text $_.Exception.Message
     }
 
     try {
         $global:LASTEXITCODE = 0
-        $dumpsysOut = @(& $AdbCommand shell dumpsys accessibility 2>&1 | ForEach-Object { "$_" })
+        $dumpsysOut = @(& $AdbCommand @adbPrefix shell dumpsys accessibility 2>&1 | ForEach-Object { "$_" })
         $dumpsysExit = $LASTEXITCODE
         $accessibility.dumpsys_exit_code = $dumpsysExit
         if ($dumpsysExit -eq 0) {
@@ -251,12 +313,13 @@ function Get-GatewayTransportHealthSnapshot {
         }
         else {
             $errMsg = @($dumpsysOut | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' '
-            $accessibility.dumpsys_error = if ($errMsg) { $errMsg } else { "dumpsys accessibility exited with $dumpsysExit" }
+            $safeErrMsg = ConvertTo-ForensicsRedactedEndpoint -Text $errMsg
+            $accessibility.dumpsys_error = if ($safeErrMsg) { $safeErrMsg } else { "dumpsys accessibility exited with $dumpsysExit" }
         }
     }
     catch {
         $accessibility.dumpsys_ok = $false
-        $accessibility.dumpsys_error = $_.Exception.Message
+        $accessibility.dumpsys_error = ConvertTo-ForensicsRedactedEndpoint -Text $_.Exception.Message
     }
 
     return [ordered]@{
@@ -268,6 +331,8 @@ function Get-GatewayTransportHealthSnapshot {
         brain = $Brain
         trace_file = $TraceFile
         port = $Port
+        transport_type = $TransportType
+        hardware_serial = $safeHardwareSerial
         landscape_prepare = $LandscapePrepare
         adb_forward = $adbForward
         health = $health

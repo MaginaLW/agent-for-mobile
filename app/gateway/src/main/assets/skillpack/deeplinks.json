@@ -19,8 +19,8 @@
       "prefix": "taobao://s.taobao.com",
       "app": "淘宝",
       "expect_package": "com.taobao.taobao",
-      "note": "搜索 taobao://s.taobao.com?q=<词>（🔵 云端查阅未实测，deeplinks.md）；open_uri 会执行后验前台，假成功即报 E_VERIFY_FAIL",
-      "verified": ""
+      "note": "搜索 taobao://s.taobao.com?q=<词>（PA2553 2026-12-05 两次实测通过：直达商品搜索结果页、47s 含滚屏与 30s 单次宏直出，0 E_VERIFY_FAIL、0 ConfirmOverlay、无登录墙）；open_uri 会执行后验前台，假成功即报 E_VERIFY_FAIL",
+      "verified": "2026-12-05"
     },
     {
       "prefix": "taobao://",

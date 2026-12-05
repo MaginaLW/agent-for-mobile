@@ -1,4 +1,4 @@
-﻿#Requires -Version 7
+#Requires -Version 7
 [CmdletBinding()]
 param([string]$Filter = '*')
 
@@ -401,12 +401,14 @@ public sealed class DispatchOfflineGatewayStub : IDisposable {
     public string ReboundCapsFile { get; set; }
     public string ReboundCapsJson { get; set; }
 
-    public DispatchOfflineGatewayStub() {
+    public DispatchOfflineGatewayStub() : this(0) {}
+
+    public DispatchOfflineGatewayStub(int port) {
         ExpectedToken = "fixture-bearer-value-must-never-leak";
         DefaultCapsJson = "[\"a11y\",\"ime\",\"ocr\"]";
         ReboundCapsFile = null;
         ReboundCapsJson = "[\"a11y\",\"ime\",\"ocr\"]";
-        _listener = new TcpListener(IPAddress.Loopback, 0);
+        _listener = new TcpListener(IPAddress.Loopback, port);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _thread = new Thread(RunLoop) { IsBackground = true, Name = "DispatchOfflineGatewayStub" };
@@ -540,6 +542,10 @@ public sealed class DispatchOfflineGatewayStub : IDisposable {
 function Get-GatewayPreflightPort {
     return $($gatewayStub.Port)
 }
+
+function Get-GatewayDevicePort {
+    return $($gatewayStub.Port)
+}
 "@
     [IO.File]::AppendAllText($fixtureProfileHelper, $fixtureProfilePortOverride, [Text.UTF8Encoding]::new($false))
     . $fixtureProfileHelper
@@ -588,42 +594,112 @@ function Get-GatewayPreflightPort {
     New-Item -ItemType Directory -Path $FakeBin, $SentinelDir -Force | Out-Null
     $fakeAdb = @'
 @echo off
+setlocal EnableExtensions
 >>"%DISPATCH_TEST_SENTINEL_DIR%\adb-called.txt" echo %*
-if /I "%1"=="get-state" (
+if /I "%~1"=="devices" goto :adb_devices
+if "%~1"=="-s" goto :adb_strip_serial
+goto :adb_dispatch
+
+:adb_strip_serial
+if "%~2"=="" exit /b 9
+if defined DISPATCH_TEST_ADB_EXPECT_SERIAL if not "%~2"=="%DISPATCH_TEST_ADB_EXPECT_SERIAL%" exit /b 88
+shift
+shift
+
+:adb_dispatch
+if /I "%~1"=="get-state" goto :adb_get_state
+if /I "%~1"=="get-serialno" goto :adb_get_serialno
+if /I "%~1"=="forward" goto :adb_forward
+if /I "%~1"=="exec-out" exit /b 1
+if /I "%~1"=="shell" goto :adb_shell
+exit /b 97
+
+:adb_devices
+if "%DISPATCH_TEST_ADB_DEVICES_MODE%"=="error" exit /b 1
+if "%DISPATCH_TEST_ADB_DEVICES_MODE%"=="bad-header" (
+  echo unexpected adb output
+  exit /b 0
+)
+if "%DISPATCH_TEST_ADB_DAEMON_BANNER%"=="1" (
+  echo * daemon not running; starting now at tcp:5037
+  echo * daemon started successfully
+)
+echo List of devices attached
+if "%DISPATCH_TEST_ADB_DEVICES_MODE%"=="empty" exit /b 0
+if "%DISPATCH_TEST_ADB_DEVICES_MODE%"=="multiple" (
+  echo FAKE-USB-01	device
+  echo 192.168.1.50:37123	device
+  exit /b 0
+)
+if defined DISPATCH_TEST_ADB_SERIAL (
+  echo %DISPATCH_TEST_ADB_SERIAL%	device
+) else (
+  echo FAKE-DISPATCH-DEVICE	device
+)
+exit /b 0
+
+:adb_get_state
+if not defined DISPATCH_TEST_ADB_GET_STATE (
   echo device
   exit /b 0
 )
-if /I "%1"=="shell" if /I "%2"=="input" if /I "%3"=="keyevent" exit /b 0
-if /I "%1"=="shell" if /I "%2"=="dumpsys" if /I "%3"=="activity" if /I "%4"=="services" (
+echo %DISPATCH_TEST_ADB_GET_STATE%
+if not "%DISPATCH_TEST_ADB_GET_STATE%"=="device" exit /b 1
+exit /b 0
+
+:adb_get_serialno
+if defined DISPATCH_TEST_ADB_SERIALNO (
+  echo %DISPATCH_TEST_ADB_SERIALNO%
+) else (
+  echo FAKE-DISPATCH-DEVICE
+)
+exit /b 0
+
+:adb_forward
+if /I "%~2"=="--list" goto :adb_forward_list
+if /I "%~2"=="--no-rebind" goto :adb_forward_norebind
+exit /b 0
+
+:adb_forward_list
+if defined DISPATCH_TEST_ADB_FORWARD_LINE echo %DISPATCH_TEST_ADB_FORWARD_LINE%
+exit /b 0
+
+:adb_forward_norebind
+if "%DISPATCH_TEST_ADB_FORWARD_FAIL%"=="1" exit /b 1
+exit /b 0
+
+:adb_shell
+if /I "%~2"=="getprop" if /I "%~3"=="ro.serialno" goto :adb_ro_serialno
+if /I "%~2"=="input" if /I "%~3"=="keyevent" exit /b 0
+if /I "%~2"=="dumpsys" if /I "%~3"=="activity" if /I "%~4"=="services" (
   echo ServiceRecord{101 u0 dev.magina.gateway/.GatewayService c:com.android.shell}
   echo isForeground=true
   exit /b 0
 )
-if /I "%1"=="get-serialno" (
-  echo FAKE-DISPATCH-DEVICE
-  exit /b 0
-)
-if /I "%1"=="forward" if /I "%2"=="--list" (
-  if defined DISPATCH_TEST_ADB_FORWARD_LINE echo %DISPATCH_TEST_ADB_FORWARD_LINE%
-  exit /b 0
-)
-if /I "%1"=="forward" exit /b 0
-if /I "%1"=="shell" if /I "%2"=="settings" if /I "%3"=="get" if /I "%4"=="secure" if /I "%5"=="enabled_accessibility_services" (
+if /I "%~2"=="settings" if /I "%~3"=="get" if /I "%~4"=="secure" if /I "%~5"=="enabled_accessibility_services" (
   if defined DISPATCH_TEST_ADB_A11Y_SERVICES (
     echo %DISPATCH_TEST_ADB_A11Y_SERVICES%
     exit /b 0
   )
   exit /b 97
 )
-if /I "%1"=="shell" if /I "%2"=="dumpsys" if /I "%3"=="accessibility" (
+if /I "%~2"=="dumpsys" if /I "%~3"=="accessibility" (
   if defined DISPATCH_TEST_ADB_DUMPSYS_A11Y_FILE (
     type "%DISPATCH_TEST_ADB_DUMPSYS_A11Y_FILE%"
     exit /b 0
   )
   exit /b 97
 )
-if /I "%1"=="exec-out" exit /b 1
 exit /b 97
+
+:adb_ro_serialno
+if "%DISPATCH_TEST_ADB_RO_SERIALNO_FAIL%"=="1" exit /b 1
+if defined DISPATCH_TEST_ADB_RO_SERIALNO (
+  echo %DISPATCH_TEST_ADB_RO_SERIALNO%
+) else (
+  echo FAKE-DISPATCH-DEVICE
+)
+exit /b 0
 '@
     Set-Content -LiteralPath (Join-Path $FakeBin 'adb.cmd') -Value $fakeAdb -Encoding ascii
 
@@ -2366,11 +2442,25 @@ session_id: offline
         @'
 @echo off
 >>"%PF_LOG%" echo %*
+if /I "%~1"=="devices" (
+  echo List of devices attached
+  echo FAKE-DISPATCH-DEVICE	device
+  exit /b 0
+)
+if "%~1"=="-s" (
+  if "%~2"=="" exit /b 9
+  shift
+  shift
+)
 if /I "%1"=="get-state" (
   echo device
   exit /b 0
 )
 if /I "%1"=="get-serialno" (
+  echo FAKE-DISPATCH-DEVICE
+  exit /b 0
+)
+if /I "%1"=="shell" if /I "%2"=="getprop" if /I "%3"=="ro.serialno" (
   echo FAKE-DISPATCH-DEVICE
   exit /b 0
 )
@@ -2817,6 +2907,7 @@ class Adb {
         switch (command) {
             case "get-state": output = "device"; break;
             case "shell getprop ro.product.model": output = "PA2553"; break;
+            case "shell getprop ro.serialno": output = "TABLET-TEST"; break;
             case "shell am get-current-user": output = "0"; break;
             case "shell dumpsys window policy": output = "showing=" + (mode == "locked" ? "true" : "false") + "\ninputRestricted=false"; break;
             case "shell pm path dev.magina.gateway": output = "package:/data/app/fixture/base.apk"; break;
@@ -3912,6 +4003,326 @@ exit /b 91
             "陈旧 LASTEXITCODE 污染了 gateway_service：$($staleSnap.gateway_service | ConvertTo-Json -Compress)"
         Assert-True ($staleSnap.accessibility.enabled_query_ok -and $staleSnap.accessibility.dumpsys_ok) `
             "陈旧 LASTEXITCODE 污染了 accessibility：$($staleSnap.accessibility | ConvertTo-Json -Compress)"
+    }
+
+    Test-Case '阶段9C：Serial/LocalAdbServer/HttpClient 校验与生产默认端口 8848 契约' {
+        # 1) 生产真实 dispatch-profile.ps1 的默认端口必须固定为 8848
+        $realProfilePath = Join-Path $SourceRepoRoot 'scripts\lib\dispatch-profile.ps1'
+        $portProbeOut = & $PwshPath -NoProfile -Command @"
+Set-StrictMode -Version 3.0
+. '$realProfilePath'
+"`$(Get-GatewayDevicePort)|`$(Get-GatewayPreflightPort)"
+"@
+        Assert-True (($portProbeOut -join '').Trim() -ceq '8848|8848') "生产默认设备端口与预检端口必须为 8848，实际：$portProbeOut"
+
+        # 2) Assert-GatewayValidSerial：允许 USB / IPv4:port / mDNS，拒绝空/空白/尾随换行/.. /空白字符/shell 元字符
+        Assert-True ((Assert-GatewayValidSerial -Serial 'ABC123._:-xyz') -ceq 'ABC123._:-xyz') '合法 USB serial 应通过'
+        Assert-True ((Assert-GatewayValidSerial -Serial '192.168.1.50:37123') -ceq '192.168.1.50:37123') '合法 IPv4:port 应通过'
+        Assert-True ((Assert-GatewayValidSerial -Serial 'adb-PA2553-abc._adb-tls-connect._tcp') -ceq 'adb-PA2553-abc._adb-tls-connect._tcp') '合法 mDNS serial 应通过'
+        foreach ($badSerial in @('', '   ', "DEV1`n", 'DEV..1', 'DEV 1', 'DEV;rm', 'DEV&whoami', 'DEV|cat', '-LEADING')) {
+            $threw = $false
+            try { $null = Assert-GatewayValidSerial -Serial $badSerial } catch { $threw = $true }
+            Assert-True $threw "非法 serial 未被拒绝：$badSerial"
+        }
+
+        # 3) Assert-GatewayLocalAdbServer：允许空与回环，拒绝远端 socket/address
+        $oldSock = $env:ADB_SERVER_SOCKET
+        $oldAddr = $env:ANDROID_ADB_SERVER_ADDRESS
+        try {
+            foreach ($okSock in @('', 'tcp:127.0.0.1:5037', 'tcp:localhost:5037')) {
+                $env:ADB_SERVER_SOCKET = $okSock
+                $env:ANDROID_ADB_SERVER_ADDRESS = ''
+                Assert-GatewayLocalAdbServer
+            }
+            foreach ($okAddr in @('', '127.0.0.1', 'localhost')) {
+                $env:ADB_SERVER_SOCKET = ''
+                $env:ANDROID_ADB_SERVER_ADDRESS = $okAddr
+                Assert-GatewayLocalAdbServer
+            }
+            foreach ($badSock in @('tcp:192.168.1.10:5037', 'tcp:0.0.0.0:5037', 'tcp:127.0.0.1:0', 'localabstract:foo', 'localfilesystem:/tmp/adb.sock', '   ')) {
+                $env:ADB_SERVER_SOCKET = $badSock
+                $env:ANDROID_ADB_SERVER_ADDRESS = ''
+                $threw = $false
+                try { Assert-GatewayLocalAdbServer } catch { $threw = $true }
+                Assert-True $threw "非回环 ADB_SERVER_SOCKET 未 fail-closed：$badSock"
+            }
+            foreach ($badAddr in @('192.168.1.10', '0.0.0.0', 'remote-host')) {
+                $env:ADB_SERVER_SOCKET = ''
+                $env:ANDROID_ADB_SERVER_ADDRESS = $badAddr
+                $threw = $false
+                try { Assert-GatewayLocalAdbServer } catch { $threw = $true }
+                Assert-True $threw "非回环 ANDROID_ADB_SERVER_ADDRESS 未 fail-closed：$badAddr"
+            }
+        }
+        finally {
+            $env:ADB_SERVER_SOCKET = $oldSock
+            $env:ANDROID_ADB_SERVER_ADDRESS = $oldAddr
+        }
+
+        # 4) New-GatewayLocalHttpClient：验证 AllowAutoRedirect = false 且 UseProxy = false
+        $httpClient = New-GatewayLocalHttpClient -TimeoutSec 2
+        try {
+            $handlerField = [Net.Http.HttpMessageInvoker].GetField('_handler', [Reflection.BindingFlags]'Instance,NonPublic')
+            if ($null -ne $handlerField) {
+                $innerHandler = [Net.Http.HttpClientHandler]$handlerField.GetValue($httpClient)
+                Assert-True ((-not $innerHandler.UseProxy) -and (-not $innerHandler.AllowAutoRedirect)) 'HttpClientHandler 必须关闭 UseProxy 与 AllowAutoRedirect'
+            }
+        }
+        finally { $httpClient.Dispose() }
+
+        # 5) Invoke-GatewayDeviceInfoCall 在 StrictMode 3.0 下读取 Model（含缺失 model 不崩溃）
+        $strictDevInfoOut = & $PwshPath -NoProfile -Command @"
+Set-StrictMode -Version 3.0
+. '$realProfilePath'
+`$res = Invoke-GatewayDeviceInfoCall -Port $($gatewayStub.Port) -Token '$testBearer'
+"`$(`$res.Ok)|`$(`$res.Model)"
+"@
+        Assert-True (($strictDevInfoOut -join '').Trim() -ceq 'True|') "StrictMode 3.0 下 device_info 读取失败：$strictDevInfoOut"
+
+        # 6) Get-GatewayLogicalDeviceIdentity：ro.serialno 优先 + IPv4:port 回退脱敏 + mDNS 识别
+        $oldRo = $env:DISPATCH_TEST_ADB_RO_SERIALNO
+        $oldRoFail = $env:DISPATCH_TEST_ADB_RO_SERIALNO_FAIL
+        $oldSerNo = $env:DISPATCH_TEST_ADB_SERIALNO
+        $oldSent = $env:DISPATCH_TEST_SENTINEL_DIR
+        try {
+            $env:DISPATCH_TEST_SENTINEL_DIR = $SentinelDir
+            $adbCmdPath = Join-Path $FakeBin 'adb.cmd'
+            $env:DISPATCH_TEST_ADB_RO_SERIALNO = 'PA2553-HW-9C'
+            $env:DISPATCH_TEST_ADB_RO_SERIALNO_FAIL = '0'
+            $idWifi = Get-GatewayLogicalDeviceIdentity -AdbCommand $adbCmdPath -Serial '192.168.1.50:37123' -DeviceModel 'PA2553'
+            Assert-True ($idWifi.TransportType -ceq 'wireless' -and $idWifi.HardwareSerial -ceq 'PA2553-HW-9C' -and $idWifi.DeviceModel -ceq 'PA2553') '无线 IP:port 逻辑设备身份异常'
+            Assert-True (-not $idWifi.LogicalDeviceId.Contains('192.168.1.50', [StringComparison]::Ordinal)) 'LogicalDeviceId 不得包含原始 IP'
+
+            $idMdns = Get-GatewayLogicalDeviceIdentity -AdbCommand $adbCmdPath -Serial 'adb-PA2553-xyz._adb-tls-connect._tcp'
+            Assert-True ($idMdns.TransportType -ceq 'wireless') 'mDNS serial 应判定为 wireless'
+
+            $env:DISPATCH_TEST_ADB_RO_SERIALNO_FAIL = '1'
+            $env:DISPATCH_TEST_ADB_SERIALNO = '192.168.1.50:37123'
+            $idFallback = Get-GatewayLogicalDeviceIdentity -AdbCommand $adbCmdPath -Serial '192.168.1.50:37123' -DeviceModel 'PA2553'
+            Assert-True ($idFallback.HardwareSerial -ceq 'unknown' -and $idFallback.LogicalDeviceId -ceq 'unknown (PA2553; transport=wireless)') "get-serialno 回退命中 IP:port 必须置为 unknown：$($idFallback | ConvertTo-Json -Compress)"
+
+            $env:DISPATCH_TEST_ADB_SERIALNO = 'adb-PA2553-xyz._adb-tls-connect._tcp'
+            $idFallbackMdns = Get-GatewayLogicalDeviceIdentity -AdbCommand $adbCmdPath -Serial 'adb-PA2553-xyz._adb-tls-connect._tcp'
+            Assert-True ($idFallbackMdns.HardwareSerial -ceq 'unknown' -and $idFallbackMdns.LogicalDeviceId -ceq 'unknown (transport=wireless)') "get-serialno 回退命中 mDNS 必须置为 unknown：$($idFallbackMdns | ConvertTo-Json -Compress)"
+
+            # 7) Invoke-GatewayAdbCommand 在 $PSNativeCommandUseErrorActionPreference=$true + Stop 下对非零退出码返回 ExitCode 而不抛异常
+            $nativeProbeOut = & $PwshPath -NoProfile -Command @"
+Set-StrictMode -Version 3.0
+`$ErrorActionPreference = 'Stop'
+`$PSNativeCommandUseErrorActionPreference = `$true
+. '$realProfilePath'
+`$res = Invoke-GatewayAdbCommand -AdbCommand '$env:ComSpec' -Arguments @('/c', 'exit', '7')
+"`$(`$res.ExitCode)"
+"@
+            Assert-True (($nativeProbeOut -join '').Trim() -ceq '7') "PSNativeCommandUseErrorActionPreference=true 下 Invoke-GatewayAdbCommand 未正常返回 ExitCode=7：$nativeProbeOut"
+        }
+        finally {
+            $env:DISPATCH_TEST_ADB_RO_SERIALNO = $oldRo
+            $env:DISPATCH_TEST_ADB_RO_SERIALNO_FAIL = $oldRoFail
+            $env:DISPATCH_TEST_ADB_SERIALNO = $oldSerNo
+            $env:DISPATCH_TEST_SENTINEL_DIR = $oldSent
+        }
+    }
+
+    Test-Case '阶段9C：多机未传 -Serial、adb devices 异常、异机转发冲突、非回环 ADB 与参数越界 fail-closed' {
+        $gatewayConfig = Join-Path $RepoRoot 'configs\gateway-mcp.json'
+        Copy-Item -LiteralPath $validGatewayConfig -Destination $gatewayConfig -Force
+        $adbLogPath = Join-Path $SentinelDir 'adb-called.txt'
+        $oldSent = $env:DISPATCH_TEST_SENTINEL_DIR
+        $oldDevMode = $env:DISPATCH_TEST_ADB_DEVICES_MODE
+        $oldSock = $env:ADB_SERVER_SOCKET
+        $oldFwdFail = $env:DISPATCH_TEST_ADB_FORWARD_FAIL
+        $oldFwdLine = $env:DISPATCH_TEST_ADB_FORWARD_LINE
+        $oldDeviceLease = $env:AGENT_MOBILE_DEVICE_LOCK_LEASE
+        $fakeAdbExe = Join-Path $FakeBin 'adb.exe'
+        $fakeAdbExeBak = Join-Path $FakeBin 'adb.exe.bak'
+        $parentLease9c = $null
+        try {
+            if (Test-Path -LiteralPath $fakeAdbExe) {
+                Move-Item -LiteralPath $fakeAdbExe -Destination $fakeAdbExeBak -Force
+            }
+            $parentLease9c = Open-DispatchLock -Path $LockPath -Owner 'offline-9c-guards' -LeaseToken ''
+            $env:AGENT_MOBILE_DEVICE_LOCK_LEASE = $parentLease9c.LeaseToken
+            $env:DISPATCH_TEST_SENTINEL_DIR = $SentinelDir
+
+            # 1) 显式空 -Serial / 非法 -Serial / 越界 -LocalPort / 横屏冲突 -Serial 与非 8848 -LocalPort 立即拒绝
+            $beforeGuard = Get-RepoEffectState
+            foreach ($badArgs in @(
+                @('-Task', 'bad serial empty', '-Slug', 'bad-serial-empty', '-Serial', '', '-DryRun'),
+                @('-Task', 'bad serial spaces', '-Slug', 'bad-serial-space', '-Serial', '   ', '-DryRun'),
+                @('-Task', 'bad serial dots', '-Slug', 'bad-serial-dots', '-Serial', 'DEV..1', '-DryRun'),
+                @('-Task', 'bad port low', '-Slug', 'bad-port-low', '-LocalPort', '80', '-DryRun'),
+                @('-Task', "<!-- dispatch: PA2553-landscape-prepare -->`nconflict", '-Slug', 'land-conflict-serial', '-ExpectedDeviceSerial', 'TABLET-TEST', '-Serial', 'OTHER-DEV', '-DryRun'),
+                @('-Task', "<!-- dispatch: PA2553-landscape-prepare -->`nbadport", '-Slug', 'land-bad-port', '-ExpectedDeviceSerial', 'TABLET-TEST', '-LocalPort', '18848', '-DryRun')
+            )) {
+                $badRes = Invoke-Dispatch $badArgs
+                Assert-True ($badRes.ExitCode -ne 0) "非法参数未拒绝：$($badArgs -join ' ')"
+                Assert-NoExternalTools $badRes
+                Assert-NoRepoEffects $beforeGuard
+            }
+
+            # 2) 多机未传 -Serial：立即 fail-fast，零 shell/forward 调用
+            $env:DISPATCH_TEST_ADB_DEVICES_MODE = 'multiple'
+            $multiRes = Invoke-Dispatch @('-Task', 'multi device test', '-Slug', 'offline-9c-multi')
+            Assert-ExitCode $multiRes 4
+            Assert-Contains $multiRes.Text '-Serial'
+            Assert-True (Test-Path -LiteralPath $adbLogPath) '应记录 adb devices 调用'
+            $multiAdb = @(Get-Content -LiteralPath $adbLogPath)
+            Assert-True ($multiAdb.Count -eq 1 -and $multiAdb[0].Trim() -ceq 'devices') "多机 fail-fast 只能调 1 次 devices，实际：$($multiAdb -join '; ')"
+            Assert-NotMatches ($multiRes.ToolCalls -join "`n") '\bshell\b|\bforward\b|codex'
+
+            # 3) adb devices 非零退出或缺少头行：直接 fail-closed，不退回 get-state
+            foreach ($badMode in @('error', 'bad-header')) {
+                $env:DISPATCH_TEST_ADB_DEVICES_MODE = $badMode
+                $devErrRes = Invoke-Dispatch @('-Task', 'bad devices test', '-Slug', "offline-9c-dev-$badMode")
+                Assert-ExitCode $devErrRes 4
+                Assert-NotMatches (Get-Content -LiteralPath $adbLogPath -Raw) 'get-state'
+            }
+
+            # 4) 异机端口占用与远端端口失配：fail-closed 且不删除他人映射
+            $env:DISPATCH_TEST_ADB_DEVICES_MODE = ''
+            $env:DISPATCH_TEST_ADB_FORWARD_FAIL = '1'
+            $ep = "tcp:$($gatewayStub.Port)"
+            foreach ($conflictLine in @("OTHER-DEVICE $ep $ep", "FAKE-DISPATCH-DEVICE $ep tcp:9999")) {
+                $env:DISPATCH_TEST_ADB_FORWARD_LINE = $conflictLine
+                $confRes = Invoke-Dispatch @('-Task', 'forward conflict', '-Slug', 'offline-9c-fwd-conflict', '-Serial', 'FAKE-DISPATCH-DEVICE')
+                Assert-ExitCode $confRes 4
+                Assert-NotMatches (Get-Content -LiteralPath $adbLogPath -Raw) 'forward --remove'
+            }
+
+            # 5) 非回环 ADB_SERVER_SOCKET：fail-closed 且零 adb/codex 调用
+            $env:DISPATCH_TEST_ADB_FORWARD_FAIL = '0'
+            $env:DISPATCH_TEST_ADB_FORWARD_LINE = ''
+            $env:ADB_SERVER_SOCKET = 'tcp:192.168.1.99:5037'
+            $sockRes = Invoke-Dispatch @('-Task', 'untrusted adb socket', '-Slug', 'offline-9c-bad-adb-sock', '-Serial', 'FAKE-DISPATCH-DEVICE')
+            Assert-True ($sockRes.ExitCode -ne 0) '非回环 ADB_SERVER_SOCKET 必须失败'
+            Assert-NoExternalTools $sockRes
+        }
+        finally {
+            if (Test-Path -LiteralPath $fakeAdbExeBak) {
+                Move-Item -LiteralPath $fakeAdbExeBak -Destination $fakeAdbExe -Force
+            }
+            $env:DISPATCH_TEST_SENTINEL_DIR = $oldSent
+            $env:DISPATCH_TEST_ADB_DEVICES_MODE = $oldDevMode
+            $env:ADB_SERVER_SOCKET = $oldSock
+            $env:DISPATCH_TEST_ADB_FORWARD_FAIL = $oldFwdFail
+            $env:DISPATCH_TEST_ADB_FORWARD_LINE = $oldFwdLine
+            $env:AGENT_MOBILE_DEVICE_LOCK_LEASE = $oldDeviceLease
+            if ($null -ne $parentLease9c) { [void](Close-DispatchLockLease -Lease $parentLease9c) }
+            Remove-Item -LiteralPath $gatewayConfig -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    Test-Case '阶段9C：无线 -Serial + 独立 -LocalPort 18848 端到端全链（固定 tcp:8848、不改配置、零 IP 泄露）' {
+        $gatewayConfig = Join-Path $RepoRoot 'configs\gateway-mcp.json'
+        Copy-Item -LiteralPath $validGatewayConfig -Destination $gatewayConfig -Force
+        $origCfgRaw = Get-Content -LiteralPath $gatewayConfig -Raw -Encoding utf8
+        $indepPort = 18848
+        $indepStub = $null
+        try {
+            $indepStub = [DispatchOfflineGatewayStub]::new($indepPort)
+        }
+        catch {
+            $indepStub = [DispatchOfflineGatewayStub]::new()
+            $indepPort = $indepStub.Port
+        }
+        $indepStub.ExpectedToken = $testBearer
+        $indepStub.DefaultCapsJson = '["a11y","ime","ocr"]'
+
+        # 在本次端到端用例期间恢复生产 Get-GatewayDevicePort = 8848，验证真实 tcp:<LocalPort> tcp:8848 映射
+        $profileBackup = [IO.File]::ReadAllText($fixtureProfileHelper, [Text.UTF8Encoding]::new($false, $true))
+        $prodDevicePortOverride = "`nfunction Get-GatewayDevicePort { return 8848 }`n"
+        [IO.File]::WriteAllText($fixtureProfileHelper, $profileBackup + $prodDevicePortOverride, [Text.UTF8Encoding]::new($false))
+
+        $oldSent = $env:DISPATCH_TEST_SENTINEL_DIR
+        $oldScen = $env:DISPATCH_TEST_CODEX_SCENARIO
+        $oldDevMode = $env:DISPATCH_TEST_ADB_DEVICES_MODE
+        $oldExpectSerial = $env:DISPATCH_TEST_ADB_EXPECT_SERIAL
+        $oldRo = $env:DISPATCH_TEST_ADB_RO_SERIALNO
+        $oldFwdLine = $env:DISPATCH_TEST_ADB_FORWARD_LINE
+        $oldA11ySvc = $env:DISPATCH_TEST_ADB_A11Y_SERVICES
+        $oldDeviceLease = $env:AGENT_MOBILE_DEVICE_LOCK_LEASE
+        $fakeAdbExe = Join-Path $FakeBin 'adb.exe'
+        $fakeAdbExeBak = Join-Path $FakeBin 'adb.exe.bak'
+        $parentLeaseE2e = $null
+        $adbLogPath = Join-Path $SentinelDir 'adb-called.txt'
+        try {
+            if (Test-Path -LiteralPath $fakeAdbExe) {
+                Move-Item -LiteralPath $fakeAdbExe -Destination $fakeAdbExeBak -Force
+            }
+            $parentLeaseE2e = Open-DispatchLock -Path $LockPath -Owner 'offline-9c-e2e' -LeaseToken ''
+            $env:AGENT_MOBILE_DEVICE_LOCK_LEASE = $parentLeaseE2e.LeaseToken
+            $env:DISPATCH_TEST_SENTINEL_DIR = $SentinelDir
+            $env:DISPATCH_TEST_ADB_DEVICES_MODE = 'multiple'
+            $env:DISPATCH_TEST_ADB_EXPECT_SERIAL = '192.168.1.50:37123'
+            $env:DISPATCH_TEST_ADB_RO_SERIALNO = 'PA2553-HW-WIFI'
+            $env:DISPATCH_TEST_ADB_A11Y_SERVICES = ':dev.magina.gateway/dev.magina.gateway.a11y.GatewayA11yService'
+
+            # 1) 成功路径（无线 IP:port + 独立 LocalPort）
+            $env:DISPATCH_TEST_CODEX_SCENARIO = 'success'
+            $e2eRes = Invoke-Dispatch @(
+                '-Task', 'wireless serial e2e', '-Slug', 'offline-9c-wifi-ok',
+                '-Serial', '192.168.1.50:37123', '-LocalPort', "$indepPort"
+            )
+            Assert-ExitCode $e2eRes 0
+            Assert-NotMatches $e2eRes.Text '192\.168\.1\.50'
+
+            # 验证全部 adb 调用都带 -s 192.168.1.50:37123，且映射固定 tcp:8848，且独立移除 tcp:<indepPort>
+            $adbLines = @(Get-Content -LiteralPath $adbLogPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            Assert-True ($adbLines.Count -ge 6) '端到端应记录完整 preflight/cleanup adb 调用'
+            foreach ($l in $adbLines) {
+                Assert-True ($l.StartsWith('-s 192.168.1.50:37123 ', [StringComparison]::Ordinal)) "发现未携带正确 -s 的 adb 调用：$l"
+            }
+            $adbAll = $adbLines -join "`n"
+            Assert-Contains $adbAll "forward --no-rebind tcp:$indepPort tcp:8848"
+            Assert-Contains $adbAll "forward --remove tcp:$indepPort"
+
+            # 验证 Codex argv 覆写了 mcp_servers.gateway.url 且未改写 configs/gateway-mcp.json
+            $argvText = Get-Content -LiteralPath (Join-Path $SentinelDir 'codex-argv.txt') -Raw -Encoding utf8
+            Assert-Matches $argvText "mcp_servers\.gateway\.url=`"http://127\.0\.0\.1:$indepPort/mcp`""
+            $afterCfgRaw = Get-Content -LiteralPath $gatewayConfig -Raw -Encoding utf8
+            Assert-True ($afterCfgRaw -ceq $origCfgRaw) 'configs/gateway-mcp.json 绝不得因独立 LocalPort 被改写'
+
+            # 验证提示词使用 ro.serialno 逻辑身份且不含原始局域网 IP
+            $promptText = Get-Content -LiteralPath (Join-Path $SentinelDir 'codex-prompt.txt') -Raw -Encoding utf8
+            Assert-Contains $promptText 'PA2553-HW-WIFI'
+            Assert-Contains $promptText 'transport=wireless'
+            Assert-NotMatches $promptText '192\.168\.1\.50'
+
+            # 2) 传输失败取证快照路径：快照记录 port、transport_type=wireless、hardware_serial=PA2553-HW-WIFI 且零 IP 泄露
+            $env:DISPATCH_TEST_CODEX_SCENARIO = 'transport-failure'
+            $env:DISPATCH_TEST_ADB_FORWARD_LINE = "192.168.1.50:37123 tcp:$indepPort tcp:8848"
+            $failSnapRes = Invoke-Dispatch @(
+                '-Task', 'wireless serial forensics', '-Slug', 'offline-9c-wifi-snap',
+                '-Serial', '192.168.1.50:37123', '-LocalPort', "$indepPort"
+            )
+            Assert-ExitCode $failSnapRes 1
+            Assert-NotMatches $failSnapRes.Text '192\.168\.1\.50'
+            $snapFile9c = Get-ChildItem -LiteralPath $TracesDir -Filter '*-offline-9c-wifi-snap-gateway-codex-leg1.transport-health.json' | Select-Object -Last 1
+            Assert-True ($null -ne $snapFile9c) '无线传输失败应生成 transport-health.json'
+            $snapRaw9c = Get-Content -LiteralPath $snapFile9c.FullName -Raw -Encoding utf8
+            Assert-NotMatches $snapRaw9c '192\.168\.1\.50'
+            $snapObj9c = $snapRaw9c | ConvertFrom-Json
+            Assert-True ($snapObj9c.port -eq $indepPort -and $snapObj9c.transport_type -ceq 'wireless' -and $snapObj9c.hardware_serial -ceq 'PA2553-HW-WIFI' -and $snapObj9c.adb_forward.port_mapped -eq $true) '无线快照字段不符'
+            Assert-Contains ($snapObj9c.adb_forward.port_mappings -join "`n") '<wireless-endpoint>'
+        }
+        finally {
+            [IO.File]::WriteAllText($fixtureProfileHelper, $profileBackup, [Text.UTF8Encoding]::new($false))
+            if ($null -ne $indepStub) { $indepStub.Dispose() }
+            if (Test-Path -LiteralPath $fakeAdbExeBak) {
+                Move-Item -LiteralPath $fakeAdbExeBak -Destination $fakeAdbExe -Force
+            }
+            $env:DISPATCH_TEST_SENTINEL_DIR = $oldSent
+            $env:DISPATCH_TEST_CODEX_SCENARIO = $oldScen
+            $env:DISPATCH_TEST_ADB_DEVICES_MODE = $oldDevMode
+            $env:DISPATCH_TEST_ADB_EXPECT_SERIAL = $oldExpectSerial
+            $env:DISPATCH_TEST_ADB_RO_SERIALNO = $oldRo
+            $env:DISPATCH_TEST_ADB_FORWARD_LINE = $oldFwdLine
+            $env:DISPATCH_TEST_ADB_A11Y_SERVICES = $oldA11ySvc
+            $env:AGENT_MOBILE_DEVICE_LOCK_LEASE = $oldDeviceLease
+            if ($null -ne $parentLeaseE2e) { [void](Close-DispatchLockLease -Lease $parentLeaseE2e) }
+            Remove-Item -LiteralPath $gatewayConfig -Force -ErrorAction SilentlyContinue
+        }
     }
     Write-Host "dispatch offline: $($script:Passed) passed, $($script:Failed) failed"
     if ($script:Failed -gt 0) { exit 1 }

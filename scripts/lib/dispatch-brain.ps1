@@ -937,6 +937,7 @@ function New-DispatchCodexLaunchSpec {
         [string]$CodexExecutableOverride = '',
         [string]$CodexVersionOverride = '',
         [string]$CompanionExecutableOverride = '',
+        [ValidateRange(0, 65535)][int]$GatewayPort = 0,
         [switch]$WeChatLandscapePrepare
     )
 
@@ -945,6 +946,9 @@ function New-DispatchCodexLaunchSpec {
     # dispatch 顶层也会在设备 preflight 前挡一次，这里保留第二道纯函数边界，防止调用者绕过。
     if ([string]$Profile.Name -ceq 'mobile') {
         throw 'Codex mobile 尚无可信 npx runtime 契约；当前只允许 Codex + gateway。'
+    }
+    if ($GatewayPort -gt 0 -and ($GatewayPort -lt 1024 -or $GatewayPort -gt 65535)) {
+        throw "Codex gateway 本地端口（-GatewayPort）必须在 1024..65535 范围内（实际：$GatewayPort）。"
     }
 
     $companionExecutable = ''
@@ -1052,6 +1056,11 @@ function New-DispatchCodexLaunchSpec {
         if ($serverName -cne 'gateway' -or $serverUrl -cne 'http://127.0.0.1:8848/mcp') {
             throw 'Codex HTTP MCP 只接受本机 127.0.0.1 gateway。'
         }
+        $effectiveServerUrl = if ($GatewayPort -gt 0) {
+            "http://127.0.0.1:$GatewayPort/mcp"
+        } else {
+            $serverUrl
+        }
         $headers = Get-DispatchRequiredJsonObject -InputObject $server -Name 'headers' `
             -ErrorMessage "Codex MCP 配置 mcpServers.$serverName.headers 必须是 JSON object。"
         $authorizationProperty = $headers.PSObject.Properties['Authorization']
@@ -1083,7 +1092,7 @@ function New-DispatchCodexLaunchSpec {
             $headers.PSObject.Properties['Authorization'].Value = ''
         }
         $arguments.Add('-c')
-        $arguments.Add("mcp_servers.$serverName.url=$(ConvertTo-DispatchTomlString $serverUrl)")
+        $arguments.Add("mcp_servers.$serverName.url=$(ConvertTo-DispatchTomlString $effectiveServerUrl)")
         $arguments.Add('-c')
         $arguments.Add("mcp_servers.$serverName.bearer_token_env_var=$(ConvertTo-DispatchTomlString $tokenEnvironmentName)")
         $timeoutSeconds = [int]$timeoutSecondsNumber

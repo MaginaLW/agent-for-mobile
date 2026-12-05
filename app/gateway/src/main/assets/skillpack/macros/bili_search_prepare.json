@@ -1,0 +1,170 @@
+{
+  "id": "bili_search_prepare",
+  "version": 1,
+  "app": "哔哩哔哩",
+  "expect_package": "tv.danmaku.bili",
+  "description": "参数化只读搜索前置宏（2026-12-06 PA2553 已实测转正）：检查前台非系统拦截后拉起哔哩哔哩，按需安全关闭「暂不开启」推送提示，随后经必填的首页搜索入口点击（按 Search Icon 选择器）、搜索框关键词输入与「搜索」按钮提交直达搜索结果页，等待结果初稳后采集完整快照交回大脑只读汇总；任一核心搜索控件未命中时立即返回 handoff_required 交由大脑从断点走站内搜索兜底，绝不假装首页完成搜索；严禁点击无标签图标、代登录或互动写入。",
+  "readonly": true,
+  "verified": "2026-12-06",
+  "params": {
+    "keyword": {
+      "type": "string",
+      "required": true,
+      "min_length": 1,
+      "max_length": 64
+    }
+  },
+  "steps": [
+    {
+      "id": "check_foreground",
+      "tool": "foreground_app",
+      "args": {},
+      "assertions": {
+        "not_packages": ["com.vivo.appfilter"]
+      }
+    },
+    {
+      "id": "launch_bili",
+      "tool": "app_launch",
+      "args": {
+        "name": "哔哩哔哩"
+      }
+    },
+    {
+      "id": "wait_bili_foreground",
+      "tool": "wait_for",
+      "args": {
+        "condition": "app_foreground",
+        "package": "tv.danmaku.bili",
+        "timeout_ms": 5000
+      }
+    },
+    {
+      "id": "wait_bili_settle",
+      "tool": "wait_for",
+      "args": {
+        "condition": "idle",
+        "quiet_ms": 800,
+        "timeout_ms": 3500
+      },
+      "optional": true
+    },
+    {
+      "id": "find_dismiss_push_prompt",
+      "tool": "ui_find",
+      "args": {
+        "text": "暂不开启",
+        "role": "button",
+        "scroll_search": false
+      },
+      "optional": true,
+      "save_ref": "dismiss_push"
+    },
+    {
+      "id": "dismiss_push_prompt",
+      "tool": "ui_action",
+      "args": {
+        "ref": "{{ref:dismiss_push}}",
+        "action": "click"
+      },
+      "skip_if_ref_missing": true
+    },
+    {
+      "id": "wait_after_dismiss_settle",
+      "tool": "wait_for",
+      "args": {
+        "condition": "idle",
+        "quiet_ms": 600,
+        "timeout_ms": 3000
+      },
+      "optional": true
+    },
+    {
+      "id": "find_search_entry",
+      "tool": "ui_find",
+      "args": {
+        "role": "button",
+        "text": "Search Icon",
+        "scroll_search": false
+      },
+      "save_ref": "search_entry"
+    },
+    {
+      "id": "open_search_entry",
+      "tool": "ui_action",
+      "args": {
+        "ref": "{{ref:search_entry}}",
+        "action": "click"
+      }
+    },
+    {
+      "id": "wait_search_page_settle",
+      "tool": "wait_for",
+      "args": {
+        "condition": "idle",
+        "quiet_ms": 600,
+        "timeout_ms": 3000
+      },
+      "optional": true
+    },
+    {
+      "id": "find_search_input",
+      "tool": "ui_find",
+      "args": {
+        "role": "input",
+        "scroll_search": false
+      },
+      "save_ref": "search_input"
+    },
+    {
+      "id": "type_search_keyword",
+      "tool": "type_text",
+      "args": {
+        "ref": "{{ref:search_input}}",
+        "text": "{{keyword}}",
+        "mode": "replace"
+      }
+    },
+    {
+      "id": "find_search_submit",
+      "tool": "ui_find",
+      "args": {
+        "text": "搜索",
+        "role": "button",
+        "scroll_search": false
+      },
+      "save_ref": "search_submit"
+    },
+    {
+      "id": "submit_search",
+      "tool": "ui_action",
+      "args": {
+        "ref": "{{ref:search_submit}}",
+        "action": "click"
+      }
+    },
+    {
+      "id": "wait_results_settle",
+      "tool": "wait_for",
+      "args": {
+        "condition": "idle",
+        "quiet_ms": 800,
+        "timeout_ms": 3500
+      },
+      "optional": true
+    },
+    {
+      "id": "read_results_snapshot",
+      "tool": "ui_snapshot",
+      "args": {
+        "scope": "full"
+      },
+      "capture_as_final_snapshot": true,
+      "assertions": {
+        "package_equals": "tv.danmaku.bili",
+        "blocking_overlay_false": true,
+        "no_login_wall": true
+      }
+    }
+  ]
+}

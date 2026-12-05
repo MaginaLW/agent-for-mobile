@@ -107,7 +107,7 @@ function Assert-SkillPackSync {
     }
 
     $candSchemes = Get-DeeplinkMarkdownSchemes $candSection
-    Assert-True ($candSchemes.Count -ge 5) 'deeplinks.md 候选表未解析出预期数量的非黑名单深链。'
+    Assert-True ($candSchemes.Count -ge 4) 'deeplinks.md 候选表未解析出预期数量的非黑名单深链。'
     foreach ($item in $candSchemes) {
         Assert-True ($byPrefix.ContainsKey($item.Prefix)) "deeplinks.md 候选深链未登记于 deeplinks.json：$($item.Prefix)"
         $entry = $byPrefix[$item.Prefix]
@@ -299,7 +299,7 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
 
     $macroIndex = Get-Content -LiteralPath (Join-Path $macroDir 'index.json') -Raw -Encoding utf8 | ConvertFrom-Json
     $macroFiles = @($macroIndex.files)
-    Assert-True ($macroFiles.Count -eq 20) "skillpack/macros/index.json 应登记 20 个宏，实际为 $($macroFiles.Count)"
+    Assert-True ($macroFiles.Count -eq 22) "skillpack/macros/index.json 应登记 22 个宏，实际为 $($macroFiles.Count)"
     $expectedVerifiedByFile = @{
         'xhs_search_prepare.json'            = '2026-11-25'
         'taobao_readonly_prepare.json'       = '2026-11-25'
@@ -321,6 +321,8 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'browser_readonly_prepare.json'      = '2026-11-29'
         'music_readonly_prepare.json'        = '2026-11-29'
         'douyin_readonly_prepare.json'       = '2026-11-29'
+        'bili_search_prepare.json'           = '2026-12-06'
+        'taobao_search_prepare.json'         = '2026-12-05'
     }
     foreach ($reqFile in @(
         'xhs_search_prepare.json',
@@ -342,7 +344,9 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'recorder_readonly_prepare.json',
         'browser_readonly_prepare.json',
         'music_readonly_prepare.json',
-        'douyin_readonly_prepare.json'
+        'douyin_readonly_prepare.json',
+        'bili_search_prepare.json',
+        'taobao_search_prepare.json'
     )) {
         Assert-True ($reqFile -in $macroFiles) "skillpack/macros/index.json 缺少 $reqFile"
         $macroObj = Get-Content -LiteralPath (Join-Path $macroDir $reqFile) -Raw -Encoding utf8 | ConvertFrom-Json
@@ -391,7 +395,9 @@ Test-Case 'preamble_is_device_agnostic_and_tasks_dryrun_clean' {
         'scripts\tasks\browser-readonly-prepare.md',
         'scripts\tasks\music-readonly-prepare.md',
         'scripts\tasks\notifications-readonly-digest.md',
-        'scripts\tasks\douyin-readonly-browse.md'
+        'scripts\tasks\douyin-readonly-browse.md',
+        'scripts\tasks\bili-search-summary.md',
+        'scripts\tasks\taobao-search-summary.md'
     )
     $expectedTaskMacros = @{
         'scripts\tasks\m0-3-xhs-summary.md'              = 'xhs_search_prepare'
@@ -412,6 +418,8 @@ Test-Case 'preamble_is_device_agnostic_and_tasks_dryrun_clean' {
         'scripts\tasks\music-readonly-prepare.md'        = 'music_readonly_prepare'
         'scripts\tasks\notifications-readonly-digest.md' = 'notifications_readonly_digest'
         'scripts\tasks\douyin-readonly-browse.md'        = 'douyin_readonly_prepare'
+        'scripts\tasks\bili-search-summary.md'           = 'bili_search_prepare'
+        'scripts\tasks\taobao-search-summary.md'         = 'taobao_search_prepare'
     }
     foreach ($relTask in $tasks) {
         $taskFile = Join-Path $repoRoot $relTask

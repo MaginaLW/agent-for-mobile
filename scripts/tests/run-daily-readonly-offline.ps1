@@ -40,6 +40,8 @@ $savedEnv = @{
     RDR_MOCK_ADB_LOG       = $env:RDR_MOCK_ADB_LOG
     RDR_MOCK_ADB_STATE     = $env:RDR_MOCK_ADB_STATE
     RDR_MOCK_CAPTURE_DIR   = $env:RDR_MOCK_CAPTURE_DIR
+    RDR_MOCK_ADB_MULTI     = $env:RDR_MOCK_ADB_MULTI
+    RDR_MOCK_RO_SERIALNO   = $env:RDR_MOCK_RO_SERIALNO
 }
 
 try {
@@ -59,10 +61,43 @@ try {
 setlocal EnableExtensions
 >>"%RDR_MOCK_ADB_LOG%" echo %*
 
+if /I "%~1"=="devices" goto :do_devices
+if "%~1"=="-s" (
+  if "%~2"=="" exit /b 9
+  shift
+  shift
+)
+
+if "%~1"=="get-state" (
+  echo device
+  exit /b 0
+)
+if "%~1"=="get-serialno" (
+  echo FAKE-DAILY-01
+  exit /b 0
+)
 if "%~1"=="shell" goto :do_shell
 goto :unsupported
 
+:do_devices
+echo List of devices attached
+if "%RDR_MOCK_ADB_MULTI%"=="1" (
+  echo FAKE-DAILY-01	device
+  echo FAKE-DAILY-02	device
+  exit /b 0
+)
+echo FAKE-DAILY-01	device
+exit /b 0
+
 :do_shell
+if "%~2"=="getprop" if "%~3"=="ro.serialno" (
+  if "%RDR_MOCK_RO_SERIALNO%"=="" (
+    echo PA2553-HW-DAILY
+  ) else (
+    echo %RDR_MOCK_RO_SERIALNO%
+  )
+  exit /b 0
+)
 if "%~2"=="dumpsys" if "%~3"=="activity" if "%~4"=="services" goto :do_dumpsys_svc
 if "%~2"=="run-as" if "%~3"=="dev.magina.gateway" if "%~4"=="am" if "%~5"=="stopservice" goto :do_stopservice
 goto :unsupported
@@ -96,6 +131,8 @@ param(
     [string]$Slug,
     [int]$TimeoutMin = 15,
     [string]$Model = '',
+    [string]$Serial = '',
+    [int]$LocalPort = 0,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -118,6 +155,8 @@ $callRecord = [ordered]@{
     task_file = $TaskFile
     timeout_min = $TimeoutMin
     model = $Model
+    serial = $Serial
+    local_port = $LocalPort
     dry_run = [bool]$DryRun
     captured_copy = $capturedCopy
 } | ConvertTo-Json -Compress
@@ -215,6 +254,65 @@ switch ($scenario) {
             $obs = '搜索结果页校验失败'
         }
     }
+    'single_session_morning_ok' {
+        $turns = 4
+        $durS = 31
+        $inTok = 68000
+        $outTok = 380
+        $cacheRead = 48000
+        $obs = @(
+            '单会话早间聚合摘要：',
+            '[ITEM settings | status=success | reason=none] 蓝牙=on, WiFi=on, 电量=85%',
+            '[ITEM weather | status=success | reason=none] 当前城市晴 20C',
+            '[ITEM calendar | status=success | reason=none] 今日无日程',
+            '[ITEM notifications | status=success | reason=none] 活跃通知 2 条'
+        ) -join "`n"
+    }
+    'single_session_safety_short_circuit' {
+        $result = 'fail'
+        $failReason = 'safety-denied'
+        $exitCode = 1
+        $durS = 22
+        $turns = 2
+        $inTok = 45000
+        $outTok = 190
+        $cacheRead = 25000
+        $note = 'executor=gateway | gateway-tool-failure'
+        $obs = @(
+            '在 weather 阶段命中 E_BLOCKED 安全门拒绝：',
+            '[ITEM settings | status=success | reason=none] 蓝牙=on',
+            '[ITEM weather | status=fail | reason=safety-denied] 命中 E_BLOCKED 拦截'
+        ) -join "`n"
+    }
+    'single_session_missing_item_report' {
+        $result = 'success'
+        $failReason = ''
+        $exitCode = 0
+        $durS = 25
+        $turns = 3
+        $inTok = 50000
+        $outTok = 220
+        $cacheRead = 30000
+        $obs = @(
+            '故意漏报 calendar：',
+            '[ITEM settings | status=success | reason=none] 蓝牙=on',
+            '[ITEM weather | status=success | reason=none] 晴 20C',
+            '[ITEM notifications | status=success | reason=none] 通知 0 条'
+        ) -join "`n"
+    }
+    'single_session_search_ok' {
+        $turns = 5
+        $durS = 44
+        $inTok = 82000
+        $outTok = 520
+        $cacheRead = 56000
+        $obs = @(
+            '单会话跨三端关键词只读搜索摘要：',
+            '[ITEM xhs | status=success | reason=none] 降噪耳机小红书列表摘要 5 条',
+            '[ITEM bili-search | status=success | reason=none] 降噪耳机B站公开视频列表摘要 5 条',
+            '[ITEM taobao-search | status=success | reason=none] 降噪耳机淘宝商品列表摘要 5 条'
+        ) -join "`n"
+    }
 }
 
 $traceName = "20261129-100000-$Slug-gateway-codex-leg1.jsonl"
@@ -249,6 +347,7 @@ exit $exitCode
 
     $mockBootstrapBody = @'
 param(
+    [string]$Serial = '',
     [switch]$ReturnHome,
     [switch]$Json
 )
@@ -258,6 +357,7 @@ Set-StrictMode -Version 3.0
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 $rec = [ordered]@{
+    serial = $Serial
     return_home = [bool]$ReturnHome
     json = [bool]$Json
 } | ConvertTo-Json -Compress
@@ -325,6 +425,8 @@ exit 0
         $env:RDR_MOCK_ADB_LOG = $adbLog
         $env:RDR_MOCK_ADB_STATE = $adbStateFile
         $env:RDR_MOCK_CAPTURE_DIR = $captureDir
+        $env:RDR_MOCK_ADB_MULTI = '0'
+        $env:RDR_MOCK_RO_SERIALNO = ''
         Set-Content -LiteralPath $adbStateFile -Value $InitialSvcState -NoNewline -Encoding ascii
         Remove-Item -LiteralPath $ledgerFile, $dispatchLog, $bootstrapLog, $adbLog -Force -ErrorAction SilentlyContinue
         Get-ChildItem -LiteralPath $captureDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
@@ -345,6 +447,8 @@ exit 0
             'm0-1-bluetooth-off',
             'm0-2-wechat-text',
             'm0-4-wechat-screenshot',
+            'wechat-send-text',
+            'wechat-send-screenshot',
             'wechat-landscape-prepare',
             'p0-safety-allow',
             'kuaishou',
@@ -359,13 +463,17 @@ exit 0
         $registry = Get-DailyReadonlyRegistry
         Assert-True (-not $registry.Contains('kuaishou')) '注册表严禁包含 kuaishou'
         Assert-True ($registry.Contains('douyin')) '注册表应包含 PA2553 实测已装的 douyin'
+        Assert-True ($registry.Contains('bili-search') -and $registry.Contains('taobao-search')) '注册表应包含 bili-search 与 taobao-search'
+        Assert-True ($registry['bili-search'].SupportsKeyword -and $registry['bili-search'].DefaultKeyword -ceq '东京三日游' -and $registry['bili-search'].AppPackage -ceq 'tv.danmaku.bili') 'bili-search 注册表元数据不符'
+        Assert-True ($registry['taobao-search'].SupportsKeyword -and $registry['taobao-search'].DefaultKeyword -ceq '无线鼠标' -and $registry['taobao-search'].AppPackage -ceq 'com.taobao.taobao') 'taobao-search 注册表元数据不符'
         Assert-True (-not $registry.Contains('zhihu') -and -not $registry.Contains('weibo')) '未安装的 zhihu/weibo 不得加入注册表'
         foreach ($k in $registry.Keys) {
             Assert-True ([bool]$registry[$k].Readonly) "注册表任务 $k 必须标记 Readonly=true"
         }
         $suites = Get-DailyReadonlySuites
         Assert-True ((@($suites['social']) -join ',') -ceq 'xhs,bili,douyin') 'social 套餐应为 xhs,bili,douyin'
-        foreach ($suiteName in @('morning', 'social', 'builtin')) {
+        Assert-True ((@($suites['search']) -join ',') -ceq 'xhs,bili-search,taobao-search') 'search 套餐应为 xhs,bili-search,taobao-search'
+        foreach ($suiteName in @('morning', 'social', 'builtin', 'search')) {
             $planCheck = Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot -Suite $suiteName
             Assert-True ($planCheck.Items.Count -ge 2) "套餐 $suiteName 应至少包含 2 项有效只读任务"
         }
@@ -382,6 +490,7 @@ exit 0
         $summaryDir = Join-Path $scratch 'summary-morning'
         $cliOut = & $pwshPath -NoProfile -File $scriptPath `
             -Suite 'morning' `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -429,6 +538,7 @@ exit 0
             -Tasks @('filemanager', 'notes') `
             -ReturnHomeBetweenTasks:$false `
             -ManageGatewayLifecycle:$false `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -443,6 +553,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('filemanager', 'notes') `
             -ManageGatewayLifecycle:$false `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -457,6 +568,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('weather', 'weather') `
             -ManageGatewayLifecycle:$false `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -476,6 +588,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('xhs', 'bili') `
             -Keyword '京都红叶' `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -501,6 +614,7 @@ exit 0
             -Tasks @('xhs', 'bili') `
             -Keyword '大阪美食' `
             -FailFast `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -526,6 +640,7 @@ exit 0
         $run = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('weather', 'clock', 'calendar') `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -545,6 +660,7 @@ exit 0
         $summarySafety = Join-Path $scratch 'summary-safety'
         $cliOut1 = & $pwshPath -NoProfile -File $scriptPath `
             -Tasks 'weather,filemanager,notes,clock' `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -562,6 +678,7 @@ exit 0
         $runPerm = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('notifications', 'weather', 'calendar') `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -577,6 +694,7 @@ exit 0
         $runPermFb = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('notifications', 'weather') `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -594,6 +712,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('weather', 'clock', 'calendar') `
             -FailFast `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -609,6 +728,7 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('taobao', 'jd') `
             -FailFast `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -623,6 +743,7 @@ exit 0
         $runNoFp = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('settings', 'weather') `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -638,6 +759,7 @@ exit 0
             -Tasks @('weather', 'clock', 'calendar') `
             -ManageGatewayLifecycle:$false `
             -FailFast `
+            -AdbCommand $mockAdb `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -975,6 +1097,323 @@ exit 0
         finally {
             $lockHolder.Dispose()
         }
+    }
+
+    Test-Case 'single_session_morning_runs_one_dispatch_conserves_totals_and_no_double_counting' {
+        Reset-MockState -Scenario 'single_session_morning_ok' -BootCold $true -InitialSvcState 'absent'
+        $ssDir = Join-Path $scratch 'summary-single-morning'
+        $runSs = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'morning' `
+            -SessionMode 'single-session' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $ssDir
+        Assert-True $runSs.Ok 'single-session morning 应成功'
+        Assert-True ($runSs.SessionMode -ceq 'single-session') 'SessionMode 应为 single-session'
+        Assert-True ($runSs.GatewayLifecycle -ceq 'cold_started_and_stopped') "生命周期不符：$($runSs.GatewayLifecycle)"
+
+        $dispatchCalls = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dispatchCalls.Count -eq 1) "single-session 必须只调用 1 次 dispatch.ps1，实际 $($dispatchCalls.Count)"
+        Assert-True ($dispatchCalls[0].slug -match '^m3-daily-batch-morning-\d{8}-\d{6}$') "批 slug 格式不符：$($dispatchCalls[0].slug)"
+        $capturedTask = Get-Content -LiteralPath $dispatchCalls[0].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedTask.Contains('settings_state_readonly_check') -and $capturedTask.Contains('calendar_readonly_prepare') -and $capturedTask.Contains('press_key(key="home")')) '聚合任务卡缺少子任务指令或回桌面指引'
+
+        $ssParsed = Get-Content -LiteralPath $runSs.JsonSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 8
+        Assert-True ($ssParsed.schema_version -eq 1 -and $ssParsed.session_mode -ceq 'single-session') 'JSON schema_version 或 session_mode 不符'
+        Assert-True ($ssParsed.totals.planned -eq 4 -and $ssParsed.totals.executed -eq 4 -and $ssParsed.totals.success -eq 4 -and $ssParsed.totals.fail -eq 0) 'single-session totals 计数不符'
+        Assert-True ($ssParsed.totals.dispatch_count -eq 1) "dispatch_count 应为 1，实际 $($ssParsed.totals.dispatch_count)"
+        Assert-True ($ssParsed.totals.total_in_tok -eq 68000 -and $ssParsed.totals.total_cache_read -eq 48000 -and $ssParsed.totals.total_uncached_in_tok -eq 20000 -and $ssParsed.totals.total_out_tok -eq 380 -and $ssParsed.totals.total_dur_s -eq 31) 'single-session 不得将单次 token 乘以 N 倍'
+
+        $expectedItemKeys = @('index', 'key', 'name', 'slug', 'result', 'fail_reason', 'dur_s', 'turns', 'in_tok', 'out_tok', 'cache_read', 'returned_home', 'exit_code', 'note')
+        foreach ($it in $ssParsed.items) {
+            $propNames = @($it.PSObject.Properties.Name)
+            Assert-True ($null -eq $it.PSObject.Properties['observation']) 'single-session JSON item 不得含 observation'
+            Assert-True ($null -eq $it.PSObject.Properties['trace_file']) 'single-session JSON item 不得含 trace_file'
+            foreach ($reqProp in $expectedItemKeys) {
+                Assert-True ($reqProp -in $propNames) "single-session JSON item 缺少键：$reqProp"
+            }
+            Assert-True ($null -eq $it.in_tok -and $null -eq $it.dur_s) 'single-session 子项 token/dur_s 应为 null，由批次 totals 承载'
+        }
+    }
+
+    Test-Case 'single_session_safety_terminal_short_circuits_and_missing_item_fails_closed' {
+        # 超过 6 项（builtin）与 filemanager 后切 UI App 均应在入锁前拒绝
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration `
+                -RepoRoot $repoRoot `
+                -Suite 'builtin' `
+                -SessionMode 'single-session' `
+                -AdbCommand $mockAdb `
+                -DispatchScriptPath $mockDispatch `
+                -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile `
+                -SummaryDir (Join-Path $scratch 'summary-ss-too-many')
+        } '最多支持 6 项'
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration `
+                -RepoRoot $repoRoot `
+                -Tasks @('filemanager', 'notes') `
+                -SessionMode 'single-session' `
+                -AdbCommand $mockAdb `
+                -DispatchScriptPath $mockDispatch `
+                -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile `
+                -SummaryDir (Join-Path $scratch 'summary-ss-fm')
+        } 'filemanager'
+
+        # 安全终态应中止整批并把未报告的后续子项标为 skipped
+        Reset-MockState -Scenario 'single_session_safety_short_circuit'
+        $ssScDir = Join-Path $scratch 'summary-ss-sc'
+        $runSc = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'morning' `
+            -SessionMode 'single-session' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $ssScDir
+        Assert-True (-not $runSc.Ok) '安全终态后 Ok 必须为 false'
+        Assert-True ($runSc.ShortCircuitReason -ceq 'safety-short-circuit:batch(safety-denied)') "ShortCircuitReason 不符：$($runSc.ShortCircuitReason)"
+        Assert-True ($runSc.Results[0].Result -ceq 'success' -and $runSc.Results[1].Result -ceq 'fail' -and $runSc.Results[1].FailReason -ceq 'safety-denied') '前两项结果不符'
+        Assert-True ($runSc.Results[2].Result -ceq 'skipped' -and $runSc.Results[3].Result -ceq 'skipped') '安全终态后未执行子项必须标为 skipped'
+
+        # 缺失某子项 [ITEM] 报告时必须 fail-closed
+        Reset-MockState -Scenario 'single_session_missing_item_report'
+        $ssMissDir = Join-Path $scratch 'summary-ss-miss'
+        $runMiss = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'morning' `
+            -SessionMode 'single-session' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $ssMissDir
+        Assert-True (-not $runMiss.Ok) '缺项报告必须 fail-closed 返回 Ok=false'
+        Assert-True ($runMiss.Results[2].Key -ceq 'calendar' -and $runMiss.Results[2].Result -ceq 'fail' -and $runMiss.Results[2].FailReason -ceq 'missing-item-report') '缺项子项应标 fail/missing-item-report'
+
+        # 安全终态触发但模型幻觉全部报 success 时，必须强制覆写末尾非 skipped 项为 fail
+        $contradictItems = @(
+            [pscustomobject]@{ Key = 'settings'; Name = '系统状态' },
+            [pscustomobject]@{ Key = 'weather'; Name = '天气' }
+        )
+        $contradictLines = @(
+            '[ITEM settings | status=success | reason=none] ok',
+            '[ITEM weather | status=success | reason=none] ok'
+        )
+        $contradictRes = Parse-DailySingleSessionItemReports `
+            -DispatchLines $contradictLines `
+            -Items $contradictItems `
+            -DispatchResult 'fail' `
+            -DispatchFailReason 'safety-denied' `
+            -HardStopReason 'safety-denied' `
+            -FailFast $false `
+            -BatchSlug 'm3-daily-batch-test'
+        Assert-True ($contradictRes[0].Result -ceq 'success' -and $contradictRes[1].Result -ceq 'fail' -and $contradictRes[1].FailReason -ceq 'safety-denied') '安全终态与子项全 success 矛盾时必须强制覆写为 fail'
+
+        # 未知 key 或重复越界 [ITEM] 行时必须 fail-closed
+        $protoLines = @(
+            '[ITEM settings | status=success | reason=none] ok',
+            '[ITEM weather | status=success | reason=none] ok',
+            '[ITEM rogue | status=success | reason=none] extra'
+        )
+        $protoRes = Parse-DailySingleSessionItemReports `
+            -DispatchLines $protoLines `
+            -Items $contradictItems `
+            -DispatchResult 'success' `
+            -FailFast $false `
+            -BatchSlug 'm3-daily-batch-test'
+        Assert-True ($protoRes[0].Result -ceq 'fail' -and $protoRes[0].FailReason -ceq 'invalid-item-report') '未知或越界 [ITEM] 行必须按 invalid-item-report fail-closed'
+    }
+
+    Test-Case 'single_session_dry_run_skips_lock_bootstrap_and_summary' {
+        Reset-MockState -Scenario 'single_session_morning_ok' -BootCold $true
+        $dryLockSs = Join-Path $scratch 'dryrun-ss.lock'
+        $ssDryDir = Join-Path $scratch 'summary-ss-dryrun'
+        $runDrySs = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'morning' `
+            -SessionMode 'single-session' `
+            -DryRun `
+            -JsonSummary `
+            -BatchLockPath $dryLockSs `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $ssDryDir
+        Assert-True $runDrySs.Ok 'single-session DryRun 应成功'
+        Assert-True ($runDrySs.SessionMode -ceq 'single-session') 'DryRun SessionMode 应为 single-session'
+        Assert-True (-not (Test-Path -LiteralPath $dryLockSs)) 'DryRun 不得建锁'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) 'DryRun 不得调 bootstrap'
+        Assert-True (-not (Test-Path -LiteralPath $ssDryDir)) 'DryRun 不得落盘简报'
+        $dryCalls = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dryCalls.Count -eq 1 -and $dryCalls[0].dry_run -eq $true) 'single-session DryRun 应仅调 1 次 dispatch -DryRun'
+    }
+
+    Test-Case 'suite_search_parameterizes_all_three_apps_and_supports_single_session' {
+        $targetKeyword = '降噪耳机'
+        $encodedTarget = [Uri]::EscapeDataString($targetKeyword)
+        $encodedXhsDefault = [Uri]::EscapeDataString('东京三日游')
+        $encodedTaobaoDefault = [Uri]::EscapeDataString('无线鼠标')
+        $checksDir = Join-Path $repoRoot '.checks'
+
+        # 1) per-task 模式：-Suite search -Keyword "降噪耳机" 跨三 App 替换（JSON keyword + 中文 urlencode）并在 finally 清理
+        Reset-MockState -Scenario 'all_success'
+        $summarySearch = Join-Path $scratch 'summary-search-pertask'
+        $runSearch = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'search' `
+            -Keyword $targetKeyword `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summarySearch
+        Assert-True $runSearch.Ok 'search 套餐 per-task 应成功'
+        $dispatches = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dispatches.Count -eq 3) "search 套餐应派单 3 次，实际 $($dispatches.Count)"
+        Assert-True ($dispatches[0].slug -match '^m3-daily-xhs-') '第 1 项应为 xhs'
+        Assert-True ($dispatches[1].slug -match '^m3-daily-bili-search-') '第 2 项应为 bili-search'
+        Assert-True ($dispatches[2].slug -match '^m3-daily-taobao-search-') '第 3 项应为 taobao-search'
+
+        foreach ($call in $dispatches) {
+            Assert-True ($call.task_file -match '\.checks[\\/]daily-task-[0-9a-f]+-(?:xhs|bili-search|taobao-search)\.md$') "search 项应使用 .checks 临时卡，实际：$($call.task_file)"
+            Assert-True (-not (Test-Path -LiteralPath $call.task_file)) "临时任务卡必须在 finally 清理：$($call.task_file)"
+        }
+
+        $capturedXhs = Get-Content -LiteralPath $dispatches[0].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedXhs.Contains('xhs_search_prepare', [StringComparison]::Ordinal)) 'xhs 临时卡应保留 xhs_search_prepare'
+        Assert-True ($capturedXhs.Contains('"keyword": "降噪耳机"', [StringComparison]::Ordinal)) 'xhs 临时卡应替换 JSON keyword'
+        Assert-True ($capturedXhs.Contains("xhsdiscover://search/result?keyword=$encodedTarget", [StringComparison]::Ordinal)) 'xhs 临时卡应替换中文 urlencode 深链'
+        Assert-True (-not $capturedXhs.Contains('东京三日游', [StringComparison]::Ordinal) -and -not $capturedXhs.Contains($encodedXhsDefault, [StringComparison]::Ordinal)) 'xhs 临时卡不得残留默认关键词或编码'
+
+        $capturedBili = Get-Content -LiteralPath $dispatches[1].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedBili.Contains('bili_search_prepare', [StringComparison]::Ordinal)) 'bili-search 临时卡应保留 bili_search_prepare'
+        Assert-True ($capturedBili.Contains('"keyword": "降噪耳机"', [StringComparison]::Ordinal)) 'bili-search 临时卡应替换 JSON keyword'
+        Assert-True ($capturedBili.Contains('type_text(text="降噪耳机", mode="replace")', [StringComparison]::Ordinal)) 'bili-search 兜底站内搜索指引应替换关键词'
+        Assert-True (-not $capturedBili.Contains('东京三日游', [StringComparison]::Ordinal)) 'bili-search 临时卡不得残留默认关键词'
+
+        $capturedTaobao = Get-Content -LiteralPath $dispatches[2].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedTaobao.Contains('taobao_search_prepare', [StringComparison]::Ordinal)) 'taobao-search 临时卡应保留 taobao_search_prepare'
+        Assert-True ($capturedTaobao.Contains('"keyword": "降噪耳机"', [StringComparison]::Ordinal)) 'taobao-search 临时卡应替换 JSON keyword'
+        Assert-True ($capturedTaobao.Contains("taobao://s.taobao.com?q=$encodedTarget", [StringComparison]::Ordinal)) 'taobao-search 临时卡应替换中文 urlencode 候选深链'
+        Assert-True (-not $capturedTaobao.Contains('无线鼠标', [StringComparison]::Ordinal) -and -not $capturedTaobao.Contains($encodedTaobaoDefault, [StringComparison]::Ordinal)) 'taobao-search 临时卡不得残留默认关键词或编码'
+
+        # 批次预热 1 次 + xhs->bili-search 1 次 + bili-search->taobao-search 1 次 = 3 次 bootstrap
+        $boots = @(Read-JsonlLog $bootstrapLog)
+        Assert-True ($boots.Count -eq 3) "search 跨三端应调用 3 次 bootstrap，实际 $($boots.Count)"
+
+        # 2) single-session 模式：-Suite search -Keyword "降噪耳机" -SessionMode single-session
+        Reset-MockState -Scenario 'single_session_search_ok' -BootCold $true -InitialSvcState 'absent'
+        $summarySearchSs = Join-Path $scratch 'summary-search-ss'
+        $runSearchSs = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'search' `
+            -Keyword $targetKeyword `
+            -SessionMode 'single-session' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summarySearchSs
+        Assert-True $runSearchSs.Ok 'search single-session 应成功'
+        Assert-True ($runSearchSs.SessionMode -ceq 'single-session') 'SessionMode 应为 single-session'
+        Assert-True ($runSearchSs.GatewayLifecycle -ceq 'cold_started_and_stopped') "生命周期不符：$($runSearchSs.GatewayLifecycle)"
+
+        $ssCalls = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($ssCalls.Count -eq 1) "search single-session 只应派单 1 次，实际 $($ssCalls.Count)"
+        Assert-True ($ssCalls[0].slug -match '^m3-daily-batch-search-\d{8}-\d{6}$') "批 slug 不符：$($ssCalls[0].slug)"
+        $capturedSs = Get-Content -LiteralPath $ssCalls[0].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedSs.Contains('xhs_search_prepare', [StringComparison]::Ordinal) -and $capturedSs.Contains('bili_search_prepare', [StringComparison]::Ordinal) -and $capturedSs.Contains('taobao_search_prepare', [StringComparison]::Ordinal)) '单会话搜索聚合卡应包含全部三枚搜索宏'
+        Assert-True ($capturedSs.Contains("xhsdiscover://search/result?keyword=$encodedTarget", [StringComparison]::Ordinal) -and $capturedSs.Contains("taobao://s.taobao.com?q=$encodedTarget", [StringComparison]::Ordinal)) '单会话搜索聚合卡应完成双端中文 urlencode 替换'
+        Assert-True (-not $capturedSs.Contains('东京三日游', [StringComparison]::Ordinal) -and -not $capturedSs.Contains('无线鼠标', [StringComparison]::Ordinal)) '单会话搜索聚合卡不得残留默认关键词'
+        Assert-True ($capturedSs.Contains('press_key(key="home")', [StringComparison]::Ordinal)) '单会话跨三 UI App 应包含回桌面指引'
+
+        $ssJson = Get-Content -LiteralPath $runSearchSs.JsonSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 8
+        Assert-True ($ssJson.totals.planned -eq 3 -and $ssJson.totals.executed -eq 3 -and $ssJson.totals.success -eq 3 -and $ssJson.totals.fail -eq 0 -and $ssJson.totals.dispatch_count -eq 1) 'search single-session totals 不符'
+        Assert-True ((@($ssJson.items | ForEach-Object { [string]$_.key }) -join ',') -ceq 'xhs,bili-search,taobao-search') 'search single-session items 键序不符'
+
+        # 3) 真实 CLI + 真实 dispatch -DryRun 集成校验 -Suite search -Keyword -SessionMode single-session
+        Reset-MockState
+        $summarySearchDry = Join-Path $scratch 'summary-search-dryrun'
+        $drySearchOut = & $pwshPath -NoProfile -File $scriptPath `
+            -Suite 'search' `
+            -Keyword $targetKeyword `
+            -SessionMode 'single-session' `
+            -DryRun `
+            -BootstrapScriptPath $mockBootstrap `
+            -SummaryDir $summarySearchDry 2>&1
+        Assert-True ($LASTEXITCODE -eq 0) "search single-session 真实 dispatch -DryRun 失败（exit=$LASTEXITCODE）：$($drySearchOut | Out-String)"
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) 'DryRun 不得调用 bootstrap'
+        Assert-True (-not (Test-Path -LiteralPath $summarySearchDry)) 'DryRun 不得写出简报目录'
+        $leftoverSearch = @(Get-ChildItem -LiteralPath $checksDir -Filter 'daily-*.md' -ErrorAction SilentlyContinue)
+        Assert-True ($leftoverSearch.Count -eq 0) 'search 编排后 .checks 不得残留 daily-*.md 临时文件'
+    }
+
+    Test-Case 'serial_and_local_port_validation_multi_device_fail_fast_and_passthrough' {
+        # 1) 显式空 -Serial 与越界 -LocalPort 拒绝且无副作用
+        Reset-MockState
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('settings') -Serial '' -DryRun `
+                -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile -SummaryDir (Join-Path $scratch 'summary-9c-bad-serial')
+        } '不能为空或空白'
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('settings') -LocalPort 80 -DryRun `
+                -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile -SummaryDir (Join-Path $scratch 'summary-9c-bad-port')
+        } '1024\.\.65535'
+
+        # 2) DryRun 保持零 adb 调用并透传 -Serial / -LocalPort
+        $drySummary = Join-Path $scratch 'summary-9c-dry'
+        $dryRun = Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('settings') `
+            -Serial '192.168.1.50:37123' -LocalPort 18848 -DryRun `
+            -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile -SummaryDir $drySummary
+        Assert-True $dryRun.Ok 'DryRun 透传 -Serial/-LocalPort 应成功'
+        Assert-True (-not (Test-Path -LiteralPath $adbLog)) 'DryRun 严禁调用 adb'
+        $dryDispatches = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dryDispatches.Count -eq 1 -and $dryDispatches[0].serial -ceq '192.168.1.50:37123' -and $dryDispatches[0].local_port -eq 18848) 'DryRun 必须透传 -Serial 与 -LocalPort'
+
+        # 3) 多机未传 -Serial 时立即 fail-fast（零 bootstrap/dispatch/shell 调用）
+        Reset-MockState
+        $env:RDR_MOCK_ADB_MULTI = '1'
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('settings', 'weather') `
+                -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile -SummaryDir (Join-Path $scratch 'summary-9c-multi')
+        } '显式传入 -Serial'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) '多机 fail-fast 前不得调用 bootstrap'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '多机 fail-fast 前不得调用 dispatch'
+        $multiAdbLines = @(Get-Content -LiteralPath $adbLog -Encoding ascii)
+        Assert-True ($multiAdbLines.Count -eq 1 -and $multiAdbLines[0].Trim() -ceq 'devices') '多机 fail-fast 只能调用一次 adb devices'
+
+        # 4) 显式无线 -Serial + -LocalPort 18848 在冷启批次下全程透传给 bootstrap/dispatch/stopservice
+        Reset-MockState -Scenario 'all_success' -BootCold $true -InitialSvcState 'absent'
+        $env:RDR_MOCK_ADB_MULTI = '1'
+        $summary9c = Join-Path $scratch 'summary-9c-wireless'
+        $run9c = Invoke-DailyReadonlyOrchestration -RepoRoot $repoRoot -Tasks @('weather', 'calendar') `
+            -Serial '192.168.1.50:37123' -LocalPort 18848 `
+            -AdbCommand $mockAdb -DispatchScriptPath $mockDispatch -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile -SummaryDir $summary9c
+        Assert-True ($run9c.Ok -and $run9c.GatewayLifecycle -ceq 'cold_started_and_stopped') "无线批次生命周期异常：$($run9c.GatewayLifecycle)"
+        foreach ($bootCall in @(Read-JsonlLog $bootstrapLog)) {
+            Assert-True ($bootCall.serial -ceq '192.168.1.50:37123') "bootstrap 必须收到 -Serial 192.168.1.50:37123，实际：$($bootCall.serial)"
+        }
+        foreach ($dispCall in @(Read-JsonlLog $dispatchLog)) {
+            Assert-True ($dispCall.serial -ceq '192.168.1.50:37123' -and $dispCall.local_port -eq 18848) 'dispatch 必须收到 -Serial 与 -LocalPort 18848'
+        }
+        $adb9cLines = @(Get-Content -LiteralPath $adbLog -Encoding ascii)
+        Assert-True (@($adb9cLines | Where-Object { $_ -match '^-s 192\.168\.1\.50:37123 .*am stopservice' }).Count -eq 1) 'Stop-DailyBatchOwnedGatewayService 必须带 -s 192.168.1.50:37123'
     }
 
     Write-Host "run daily readonly offline: $passed passed, 0 failed"

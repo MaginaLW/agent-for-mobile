@@ -51,6 +51,12 @@ object OcrEngine {
     /** 同一段文字被两遍识别都命中时，判定为"同一处"所需的最小重叠占比（并集面积计）。 */
     private const val SAME_REGION_IOU = 0.5
 
+    /** 对比度增强框略外扩包住原图框时（如横屏绿底白字「发送」钮），按较小框包含占比辅助去重。 */
+    private const val SAME_REGION_CONTAINMENT = 0.8
+
+    /** 兜底防偶发超大误检框吞并正常小文字框（约束面积比上限约 4 倍）。 */
+    private const val SAME_REGION_NESTED_MIN_IOU = 0.25
+
     private val client by lazy {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
@@ -140,10 +146,81 @@ object OcrEngine {
     }
 
     private fun sameRegion(a: OcrLine, b: OcrLine): Boolean =
-        a.text == b.text && overlapRatio(
+        a.text == b.text && isSameRegionRect(
             a.bounds.left, a.bounds.top, a.bounds.right, a.bounds.bottom,
             b.bounds.left, b.bounds.top, b.bounds.right, b.bounds.bottom,
-        ) >= SAME_REGION_IOU
+        )
+
+    /**
+     * 同一处文字的区域合并判定：满足 [SAME_REGION_IOU]，或在较高交叠下限
+     * （[SAME_REGION_NESTED_MIN_IOU]）内较小框被另一框以 [SAME_REGION_CONTAINMENT] 占比包住，
+     * 且较大框中心点必须落在较小框内部（防止偏心长条/误扩框把邻近同名按钮误合并）。
+     */
+    internal fun isSameRegionRect(
+        aLeft: Int,
+        aTop: Int,
+        aRight: Int,
+        aBottom: Int,
+        bLeft: Int,
+        bTop: Int,
+        bRight: Int,
+        bBottom: Int,
+    ): Boolean {
+        val iou = overlapRatio(aLeft, aTop, aRight, aBottom, bLeft, bTop, bRight, bBottom)
+        if (iou >= SAME_REGION_IOU) return true
+        if (iou < SAME_REGION_NESTED_MIN_IOU) return false
+        if (containmentRatio(aLeft, aTop, aRight, aBottom, bLeft, bTop, bRight, bBottom) < SAME_REGION_CONTAINMENT) {
+            return false
+        }
+        return largerCenterInsideSmaller(aLeft, aTop, aRight, aBottom, bLeft, bTop, bRight, bBottom)
+    }
+
+    private fun largerCenterInsideSmaller(
+        aLeft: Int,
+        aTop: Int,
+        aRight: Int,
+        aBottom: Int,
+        bLeft: Int,
+        bTop: Int,
+        bRight: Int,
+        bBottom: Int,
+    ): Boolean {
+        if (aRight <= aLeft || aBottom <= aTop || bRight <= bLeft || bBottom <= bTop) return false
+        val aW = aRight.toLong() - aLeft.toLong()
+        val aH = aBottom.toLong() - aTop.toLong()
+        val bW = bRight.toLong() - bLeft.toLong()
+        val bH = bBottom.toLong() - bTop.toLong()
+        val aLarger = aW.toDouble() * aH.toDouble() >= bW.toDouble() * bH.toDouble()
+        val lCX2 = if (aLarger) aLeft.toLong() + aRight.toLong() else bLeft.toLong() + bRight.toLong()
+        val lCY2 = if (aLarger) aTop.toLong() + aBottom.toLong() else bTop.toLong() + bBottom.toLong()
+        val sL2 = (if (aLarger) bLeft.toLong() else aLeft.toLong()) * 2L
+        val sR2 = (if (aLarger) bRight.toLong() else aRight.toLong()) * 2L
+        val sT2 = (if (aLarger) bTop.toLong() else aTop.toLong()) * 2L
+        val sB2 = (if (aLarger) bBottom.toLong() else aBottom.toLong()) * 2L
+        return lCX2 in sL2..sR2 && lCY2 in sT2..sB2
+    }
+
+    /** 较小框被交集覆盖的比例（交集面积 / min(A面积, B面积)）；任一方无效/零面积返回 0.0。 */
+    internal fun containmentRatio(
+        aLeft: Int,
+        aTop: Int,
+        aRight: Int,
+        aBottom: Int,
+        bLeft: Int,
+        bTop: Int,
+        bRight: Int,
+        bBottom: Int,
+    ): Double {
+        if (aRight <= aLeft || aBottom <= aTop || bRight <= bLeft || bBottom <= bTop) return 0.0
+        val aArea = (aRight.toDouble() - aLeft.toDouble()) * (aBottom.toDouble() - aTop.toDouble())
+        val bArea = (bRight.toDouble() - bLeft.toDouble()) * (bBottom.toDouble() - bTop.toDouble())
+        val minArea = minOf(aArea, bArea)
+        if (minArea <= 0.0) return 0.0
+        val interWidth = (minOf(aRight, bRight).toLong() - maxOf(aLeft, bLeft).toLong()).coerceAtLeast(0L)
+        val interHeight = (minOf(aBottom, bBottom).toLong() - maxOf(aTop, bTop).toLong()).coerceAtLeast(0L)
+        if (interWidth <= 0L || interHeight <= 0L) return 0.0
+        return (interWidth.toDouble() * interHeight.toDouble()) / minArea
+    }
 
     /**
      * 交并比（IoU），只吃 Int 坐标、不碰 [Rect]——纯 JVM 单测就能覆盖，不需要真机或
@@ -160,13 +237,14 @@ object OcrEngine {
         bRight: Int,
         bBottom: Int,
     ): Double {
-        val interWidth = (minOf(aRight, bRight) - maxOf(aLeft, bLeft)).coerceAtLeast(0)
-        val interHeight = (minOf(aBottom, bBottom) - maxOf(aTop, bTop)).coerceAtLeast(0)
-        val interArea = interWidth.toLong() * interHeight
-        val aArea = (aRight - aLeft).toLong() * (aBottom - aTop)
-        val bArea = (bRight - bLeft).toLong() * (bBottom - bTop)
+        if (aRight <= aLeft || aBottom <= aTop || bRight <= bLeft || bBottom <= bTop) return 0.0
+        val interWidth = (minOf(aRight, bRight).toLong() - maxOf(aLeft, bLeft).toLong()).coerceAtLeast(0L)
+        val interHeight = (minOf(aBottom, bBottom).toLong() - maxOf(aTop, bTop).toLong()).coerceAtLeast(0L)
+        val interArea = interWidth.toDouble() * interHeight.toDouble()
+        val aArea = (aRight.toDouble() - aLeft.toDouble()) * (aBottom.toDouble() - aTop.toDouble())
+        val bArea = (bRight.toDouble() - bLeft.toDouble()) * (bBottom.toDouble() - bTop.toDouble())
         val unionArea = aArea + bArea - interArea
-        return if (unionArea > 0) interArea.toDouble() / unionArea else 0.0
+        return if (unionArea > 0.0) interArea / unionArea else 0.0
     }
 
     /**

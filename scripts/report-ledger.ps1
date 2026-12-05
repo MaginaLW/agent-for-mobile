@@ -57,8 +57,43 @@ function Get-LedgerMacroSubcategory {
         'bili' { return 'macro:bili' }
         'settings|calculator|clock|calendar|filemanager|notes|gallery|weather|recorder|browser|music|notif' { return 'macro:system' }
         'douyin|zhihu|weibo' { return 'macro:social' }
+        'daily-batch' { return 'macro:batch' }
         default { return 'macro:other' }
     }
+}
+
+function Get-LedgerFailureBucket {
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Result = '',
+        [AllowNull()][AllowEmptyString()][string]$FailReason = '',
+        [AllowNull()][AllowEmptyString()][string]$Slug = '',
+        [AllowNull()][AllowEmptyString()][string]$Note = ''
+    )
+
+    $res = if ($null -eq $Result) { '' } else { $Result.Trim().ToLowerInvariant() }
+    if ($res -in @('success', 'pass', 'paused')) {
+        return ''
+    }
+
+    $reason = if ($null -eq $FailReason) { '' } else { $FailReason.Trim().ToLowerInvariant() }
+    $s = if ($null -eq $Slug) { '' } else { $Slug.Trim() }
+    $n = if ($null -eq $Note) { '' } else { $Note.Trim() }
+
+    if ($reason -in @('safety-denied', 'confirm-timeout', 'stale-context')) {
+        return 'policy_refusal'
+    }
+    if ($reason -ceq 'perm-missing' -and (
+        $s -match '(?i)(?:^|[-_])(neg|unauth|revoked|deny|stage6b3a)(?:[-_]|$)' -or
+        $n -match '(?i)\bneg\b|expected-refusal'
+    )) {
+        return 'policy_refusal'
+    }
+    if ($res -ceq 'timeout' -or
+        $reason -in @('dispatch-timeout', 'in-flight-tool-interrupted', 'mcp-transport-failure') -or
+        $n -match '(?i)in-flight-tool-interrupted|mcp-transport-failure') {
+        return 'unknown_interrupted'
+    }
+    return 'runtime_failure'
 }
 
 function Get-LedgerStageTag {
@@ -135,11 +170,28 @@ function Get-LedgerGroupStats {
     $durs = [Collections.Generic.List[double]]::new()
     $inToks = [Collections.Generic.List[double]]::new()
     $outToks = [Collections.Generic.List[double]]::new()
+    $uncachedInToks = [Collections.Generic.List[double]]::new()
     $cacheRatios = [Collections.Generic.List[double]]::new()
     [double]$inSum = 0.0
     [double]$outSum = 0.0
+    [double]$cacheReadSum = 0.0
+    [double]$uncachedInSum = 0.0
+    $policyRefusal = 0
+    $runtimeFailure = 0
+    $unknownInterrupted = 0
 
     foreach ($row in $list) {
+        $resStr = if ($null -ne $row.PSObject.Properties['result'] -and $null -ne $row.result) { [string]$row.result } else { '' }
+        $frStr = if ($null -ne $row.PSObject.Properties['fail_reason'] -and $null -ne $row.fail_reason) { [string]$row.fail_reason } else { '' }
+        $slugStr = if ($null -ne $row.PSObject.Properties['slug'] -and $null -ne $row.slug) { [string]$row.slug } else { '' }
+        $noteStr = if ($null -ne $row.PSObject.Properties['note'] -and $null -ne $row.note) { [string]$row.note } else { '' }
+        $bucket = Get-LedgerFailureBucket -Result $resStr -FailReason $frStr -Slug $slugStr -Note $noteStr
+        switch ($bucket) {
+            'policy_refusal' { $policyRefusal++ }
+            'runtime_failure' { $runtimeFailure++ }
+            'unknown_interrupted' { $unknownInterrupted++ }
+        }
+
         $d = Try-ParseLedgerNumber $row.dur_s
         if ($null -ne $d) { $durs.Add($d) }
         $inV = Try-ParseLedgerNumber $row.in_tok
@@ -147,6 +199,11 @@ function Get-LedgerGroupStats {
             $inToks.Add($inV)
             $inSum += $inV
             $cr = Try-ParseLedgerNumber $row.cache_read
+            $crVal = if ($null -ne $cr -and $cr -ge 0) { $cr } else { 0.0 }
+            $cacheReadSum += $crVal
+            $uncachedVal = [Math]::Max(0.0, $inV - $crVal)
+            $uncachedInToks.Add($uncachedVal)
+            $uncachedInSum += $uncachedVal
             if ($null -ne $cr -and $inV -gt 0) {
                 $cacheRatios.Add($cr / $inV)
             }
@@ -159,11 +216,16 @@ function Get-LedgerGroupStats {
     }
 
     $successRate = if ($total -gt 0) { [Math]::Round(($success * 100.0) / $total, 1) } else { 0.0 }
+    $opDenom = $total - $policyRefusal
+    $opSuccessRate = if ($opDenom -gt 0) { [Math]::Round(($success * 100.0) / $opDenom, 1) } else { 0.0 }
     $avgDur = if ($durs.Count -gt 0) { [Math]::Round((($durs | Measure-Object -Average).Average), 1) } else { $null }
     $medDur = Get-LedgerMedian $durs.ToArray()
     $totalIn = if ($inToks.Count -gt 0) { [int64][Math]::Round($inSum, 0) } else { [int64]0 }
     $totalOut = if ($outToks.Count -gt 0) { [int64][Math]::Round($outSum, 0) } else { [int64]0 }
+    $totalCacheRead = if ($inToks.Count -gt 0) { [int64][Math]::Round($cacheReadSum, 0) } else { [int64]0 }
+    $totalUncachedIn = if ($uncachedInToks.Count -gt 0) { [int64][Math]::Round($uncachedInSum, 0) } else { [int64]0 }
     $avgIn = if ($inToks.Count -gt 0) { [int64][Math]::Round((($inToks | Measure-Object -Average).Average), 0) } else { $null }
+    $avgUncachedIn = if ($uncachedInToks.Count -gt 0) { [int64][Math]::Round((($uncachedInToks | Measure-Object -Average).Average), 0) } else { $null }
     $avgOut = if ($outToks.Count -gt 0) { [int64][Math]::Round((($outToks | Measure-Object -Average).Average), 0) } else { $null }
     $avgCacheRate = if ($cacheRatios.Count -gt 0) { [Math]::Round((($cacheRatios | Measure-Object -Average).Average) * 100.0, 1) } else { $null }
 
@@ -176,12 +238,19 @@ function Get-LedgerGroupStats {
         timeout = $timeout
         preflight_fail = $preflight
         other = $other
+        policy_refusal = $policyRefusal
+        runtime_failure = $runtimeFailure
+        unknown_interrupted = $unknownInterrupted
         success_rate_pct = $successRate
+        operational_success_rate_pct = $opSuccessRate
         avg_dur_s = $avgDur
         median_dur_s = $medDur
         total_in_tok = $totalIn
         total_out_tok = $totalOut
+        total_cache_read = $totalCacheRead
+        total_uncached_in_tok = $totalUncachedIn
         avg_in_tok = $avgIn
+        avg_uncached_in_tok = $avgUncachedIn
         avg_out_tok = $avgOut
         avg_cache_hit_pct = $avgCacheRate
     }
@@ -230,7 +299,7 @@ function Get-LedgerReportData {
     $grouped = @{}
     foreach ($cat in $order) { $grouped[$cat] = [Collections.Generic.List[object]]::new() }
 
-    $macroOrder = @('macro:xhs', 'macro:taobao', 'macro:wechat', 'macro:jd', 'macro:bili', 'macro:system', 'macro:social', 'macro:other')
+    $macroOrder = @('macro:xhs', 'macro:taobao', 'macro:wechat', 'macro:jd', 'macro:bili', 'macro:system', 'macro:social', 'macro:batch', 'macro:other')
     $macroGrouped = @{}
     foreach ($sub in $macroOrder) { $macroGrouped[$sub] = [Collections.Generic.List[object]]::new() }
 
@@ -329,14 +398,14 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     Write-Host ("Ledger 统计（brain={0}, since={1}, matched={2}/{3}）" -f $report.brain, $(if ($report.since) { $report.since } else { 'all' }), $report.matched_rows, $report.total_rows) -ForegroundColor Cyan
     $rowsToPrint = @($report.categories) + @($report.overall)
-    $rowsToPrint | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
+    $rowsToPrint | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, operational_success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_uncached_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
     if ($ByMacro -and $report.macro_breakdown.Count -gt 0) {
         Write-Host '宏细分统计：' -ForegroundColor Cyan
-        $report.macro_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
+        $report.macro_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, operational_success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_uncached_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
     }
     if ($ByStage -and $report.stage_breakdown.Count -gt 0) {
         Write-Host '阶段细分统计：' -ForegroundColor Cyan
-        $report.stage_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
+        $report.stage_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, operational_success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_uncached_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
     }
     if (-not [string]::IsNullOrWhiteSpace($ByPeriod) -and $report.period_breakdown.Count -gt 0) {
         Write-Host ("周期趋势统计（{0}）：" -f $ByPeriod) -ForegroundColor Cyan

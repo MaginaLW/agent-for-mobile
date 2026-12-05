@@ -15,6 +15,7 @@ PA2553 / Android 16 显式冷态起服助手。
 [CmdletBinding()]
 param(
     [string]$AdbCommand = 'adb',
+    [string]$Serial = '',
     [ValidateRange(1, 30)][int]$TimeoutSec = 8,
     [ValidateRange(0, 5000)][int]$SettleDelayMs = 500,
     [switch]$ReturnHome,
@@ -22,6 +23,7 @@ param(
     [switch]$Json
 )
 
+$SerialWasExplicit = $PSBoundParameters.ContainsKey('Serial')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -30,8 +32,15 @@ $OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'lib\dispatch-profile.ps1')
 . (Join-Path $PSScriptRoot 'lib\dispatch-forensics.ps1')
 
+if ($SerialWasExplicit) {
+    $Serial = Assert-GatewayValidSerial -Serial $Serial
+}
+
 function Read-GatewayAccessibilityStatusReadOnly {
-    param([Parameter(Mandatory)][string]$AdbCommand)
+    param(
+        [Parameter(Mandatory)][string]$AdbCommand,
+        [AllowEmptyString()][string]$Serial = ''
+    )
 
     $fullComp = 'dev.magina.gateway/dev.magina.gateway.a11y.GatewayA11yService'
     $shortComp = 'dev.magina.gateway/.a11y.GatewayA11yService'
@@ -41,7 +50,7 @@ function Read-GatewayAccessibilityStatusReadOnly {
     $enabledQueryOk = $false
     $gatewayEnabled = $false
     $leadingColon = $false
-    $svcRead = Invoke-GatewaySettingsCommand -AdbCommand $AdbCommand `
+    $svcRead = Invoke-GatewaySettingsCommand -AdbCommand $AdbCommand -Serial $Serial `
         -SettingsArgs @('get', 'secure', 'enabled_accessibility_services')
     if ($svcRead.ExitCode -eq 0) {
         $enabledQueryOk = $true
@@ -56,11 +65,11 @@ function Read-GatewayAccessibilityStatusReadOnly {
     $dumpsysOk = $false
     $gatewayBound = $false
     $gatewayCrashed = $false
-    $global:LASTEXITCODE = 0
-    $dumpsysOut = @(& $AdbCommand shell dumpsys accessibility 2>&1 | ForEach-Object { "$_" })
-    if ($LASTEXITCODE -eq 0) {
+    $dumpsysRes = Invoke-GatewayAdbCommand -AdbCommand $AdbCommand -Serial $Serial `
+        -Arguments @('shell', 'dumpsys', 'accessibility')
+    if ($dumpsysRes.ExitCode -eq 0) {
         $dumpsysOk = $true
-        $dumpsysText = $dumpsysOut -join "`n"
+        $dumpsysText = $dumpsysRes.Combined
         $gatewayBound = Test-GatewayAccessibilityComponentBound `
             -DumpsysText $dumpsysText -Component $fullComp -Label $label
         if ($dumpsysText -match '(?is)Crashed\s+services\s*[:=]\s*\{([^}]*)\}') {
@@ -84,43 +93,51 @@ function Invoke-GatewayColdStartBootstrap {
     [CmdletBinding()]
     param(
         [string]$AdbCommand = 'adb',
+        [AllowEmptyString()][string]$Serial = '',
+        [switch]$HasExplicitSerial,
         [ValidateRange(1, 30)][int]$TimeoutSec = 8,
         [ValidateRange(0, 5000)][int]$SettleDelayMs = 500,
         [switch]$ReturnHome,
         [switch]$SkipA11yCheck
     )
 
-    if (-not (Get-Command $AdbCommand -ErrorAction SilentlyContinue)) {
+    if ($PSBoundParameters.ContainsKey('Serial') -and -not $PSBoundParameters.ContainsKey('HasExplicitSerial')) {
+        $HasExplicitSerial = $true
+    }
+    if ($HasExplicitSerial -or -not [string]::IsNullOrEmpty($Serial)) {
+        $Serial = Assert-GatewayValidSerial -Serial $Serial
+    }
+
+    Assert-GatewayLocalAdbServer
+
+    $target = Resolve-GatewayAdbDeviceTarget -AdbCommand $AdbCommand -Serial $Serial -HasExplicitSerial:$HasExplicitSerial
+    if (-not $target.Ok) {
         return [pscustomobject]@{
             Ok = $false
-            Status = 'adb_missing'
+            Status = $target.Status
             ColdStarted = $false
             ReturnedHome = $false
             ServiceState = 'unknown'
-            Message = "adb 不在 PATH 或不可执行：$AdbCommand"
+            Message = $target.Message
             Accessibility = $null
+            serial = ''
+            hardware_serial = ''
+            transport_type = 'default'
         }
     }
-
-    $global:LASTEXITCODE = 0
-    $stateOutput = @(& $AdbCommand get-state 2>&1)
-    $stateExit = $LASTEXITCODE
-    $deviceState = "$($stateOutput | Select-Object -Last 1)".Trim()
-    if ($stateExit -ne 0 -or $deviceState -cne 'device') {
-        return [pscustomobject]@{
-            Ok = $false
-            Status = 'device_unavailable'
-            ColdStarted = $false
-            ReturnedHome = $false
-            ServiceState = 'unknown'
-            Message = "无已授权设备（adb get-state -> $deviceState）"
-            Accessibility = $null
-        }
+    $resolvedSerial = $target.Serial
+    $identity = Get-GatewayLogicalDeviceIdentity -AdbCommand $AdbCommand -Serial $resolvedSerial
+    $safeSerialField = if ($identity.TransportType -ceq 'wireless' -and
+        $resolvedSerial -cmatch '\A(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}:\d{1,5}\z') {
+        '<wireless-endpoint>'
+    }
+    else {
+        $resolvedSerial
     }
 
-    $global:LASTEXITCODE = 0
-    & $AdbCommand shell input keyevent KEYCODE_WAKEUP *> $null
-    if ($LASTEXITCODE -ne 0) {
+    $wakeRes = Invoke-GatewayAdbCommand -AdbCommand $AdbCommand -Serial $resolvedSerial `
+        -Arguments @('shell', 'input', 'keyevent', 'KEYCODE_WAKEUP')
+    if ($wakeRes.ExitCode -ne 0) {
         return [pscustomobject]@{
             Ok = $false
             Status = 'wakeup_failed'
@@ -129,18 +146,21 @@ function Invoke-GatewayColdStartBootstrap {
             ServiceState = 'unknown'
             Message = '设备唤醒失败（adb shell input keyevent KEYCODE_WAKEUP）'
             Accessibility = $null
+            serial = $safeSerialField
+            hardware_serial = $identity.HardwareSerial
+            transport_type = $identity.TransportType
         }
     }
 
-    $initialState = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand
+    $initialState = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand -Serial $resolvedSerial
     if ($initialState -ceq 'foreground') {
         $returnedHome = $false
         if ($ReturnHome) {
-            $global:LASTEXITCODE = 0
-            & $AdbCommand shell input keyevent KEYCODE_HOME *> $null
-            $returnedHome = ($LASTEXITCODE -eq 0)
+            $homeRes = Invoke-GatewayAdbCommand -AdbCommand $AdbCommand -Serial $resolvedSerial `
+                -Arguments @('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+            $returnedHome = ($homeRes.ExitCode -eq 0)
         }
-        $a11y = if ($SkipA11yCheck) { $null } else { Read-GatewayAccessibilityStatusReadOnly -AdbCommand $AdbCommand }
+        $a11y = if ($SkipA11yCheck) { $null } else { Read-GatewayAccessibilityStatusReadOnly -AdbCommand $AdbCommand -Serial $resolvedSerial }
         return [pscustomobject]@{
             Ok = $true
             Status = 'already_running'
@@ -149,6 +169,9 @@ function Invoke-GatewayColdStartBootstrap {
             ServiceState = 'foreground'
             Message = if ($returnedHome) { 'GatewayService 已在前台运行，已切回桌面。' } else { 'GatewayService 已在前台运行，无需冷态拉起。' }
             Accessibility = $a11y
+            serial = $safeSerialField
+            hardware_serial = $identity.HardwareSerial
+            transport_type = $identity.TransportType
         }
     }
 
@@ -161,12 +184,15 @@ function Invoke-GatewayColdStartBootstrap {
             ServiceState = $initialState
             Message = "无法确认 GatewayService 处于 absent 或 foreground（当前：$initialState），已安全中止。"
             Accessibility = $null
+            serial = $safeSerialField
+            hardware_serial = $identity.HardwareSerial
+            transport_type = $identity.TransportType
         }
     }
 
-    $global:LASTEXITCODE = 0
-    & $AdbCommand shell am start -n dev.magina.gateway/.MainActivity *> $null
-    if ($LASTEXITCODE -ne 0) {
+    $mainRes = Invoke-GatewayAdbCommand -AdbCommand $AdbCommand -Serial $resolvedSerial `
+        -Arguments @('shell', 'am', 'start', '-n', 'dev.magina.gateway/.MainActivity')
+    if ($mainRes.ExitCode -ne 0) {
         return [pscustomobject]@{
             Ok = $false
             Status = 'main_activity_start_failed'
@@ -175,6 +201,9 @@ function Invoke-GatewayColdStartBootstrap {
             ServiceState = 'absent'
             Message = '拉起 dev.magina.gateway/.MainActivity 失败，无法建立冷态前台窗口。'
             Accessibility = $null
+            serial = $safeSerialField
+            hardware_serial = $identity.HardwareSerial
+            transport_type = $identity.TransportType
         }
     }
 
@@ -182,24 +211,27 @@ function Invoke-GatewayColdStartBootstrap {
         Start-Sleep -Milliseconds $SettleDelayMs
     }
 
-    $global:LASTEXITCODE = 0
-    & $AdbCommand shell run-as dev.magina.gateway am start-foreground-service --user 0 -n dev.magina.gateway/.GatewayService *> $null
-    if ($LASTEXITCODE -ne 0) {
+    $fgsRes = Invoke-GatewayAdbCommand -AdbCommand $AdbCommand -Serial $resolvedSerial `
+        -Arguments @('shell', 'run-as', 'dev.magina.gateway', 'am', 'start-foreground-service', '--user', '0', '-n', 'dev.magina.gateway/.GatewayService')
+    if ($fgsRes.ExitCode -ne 0) {
         return [pscustomobject]@{
             Ok = $false
             Status = 'fgs_start_failed'
             ColdStarted = $false
             ReturnedHome = $false
-            ServiceState = (Get-GatewayForegroundServiceState -AdbCommand $AdbCommand)
+            ServiceState = (Get-GatewayForegroundServiceState -AdbCommand $AdbCommand -Serial $resolvedSerial)
             Message = 'run-as 启动 GatewayService 前台服务失败。'
             Accessibility = $null
+            serial = $safeSerialField
+            hardware_serial = $identity.HardwareSerial
+            transport_type = $identity.TransportType
         }
     }
 
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSec)
     $finalState = 'absent'
     while ($true) {
-        $finalState = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand
+        $finalState = Get-GatewayForegroundServiceState -AdbCommand $AdbCommand -Serial $resolvedSerial
         if ($finalState -ceq 'foreground') { break }
         if ([DateTime]::UtcNow -ge $deadline) { break }
         Start-Sleep -Milliseconds 250
@@ -214,17 +246,20 @@ function Invoke-GatewayColdStartBootstrap {
             ServiceState = $finalState
             Message = "GatewayService 在 ${TimeoutSec}s 内未进入前台运行状态（当前：$finalState）。"
             Accessibility = $null
+            serial = $safeSerialField
+            hardware_serial = $identity.HardwareSerial
+            transport_type = $identity.TransportType
         }
     }
 
     $returnedHome = $false
     if ($ReturnHome) {
-        $global:LASTEXITCODE = 0
-        & $AdbCommand shell input keyevent KEYCODE_HOME *> $null
-        $returnedHome = ($LASTEXITCODE -eq 0)
+        $homeRes = Invoke-GatewayAdbCommand -AdbCommand $AdbCommand -Serial $resolvedSerial `
+            -Arguments @('shell', 'input', 'keyevent', 'KEYCODE_HOME')
+        $returnedHome = ($homeRes.ExitCode -eq 0)
     }
 
-    $a11yAfter = if ($SkipA11yCheck) { $null } else { Read-GatewayAccessibilityStatusReadOnly -AdbCommand $AdbCommand }
+    $a11yAfter = if ($SkipA11yCheck) { $null } else { Read-GatewayAccessibilityStatusReadOnly -AdbCommand $AdbCommand -Serial $resolvedSerial }
     return [pscustomobject]@{
         Ok = $true
         Status = 'cold_started'
@@ -233,12 +268,17 @@ function Invoke-GatewayColdStartBootstrap {
         ServiceState = 'foreground'
         Message = '已通过 MainActivity + run-as 拉起 GatewayService（foreground）。'
         Accessibility = $a11yAfter
+        serial = $safeSerialField
+        hardware_serial = $identity.HardwareSerial
+        transport_type = $identity.TransportType
     }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
     $result = Invoke-GatewayColdStartBootstrap `
         -AdbCommand $AdbCommand `
+        -Serial $Serial `
+        -HasExplicitSerial:$SerialWasExplicit `
         -TimeoutSec $TimeoutSec `
         -SettleDelayMs $SettleDelayMs `
         -ReturnHome:$ReturnHome `

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.5
+#Requires -Version 7.5
 <#
 提交前一键校验。
 
@@ -254,6 +254,13 @@ Invoke-Check '日常额度与健康仪表盘离线测试' {
         '-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\tests\report-daily-dashboard-offline.ps1')
     ) | Out-Null
     Get-LastMeaningfulLine (Join-Path $LogDir 'report-daily-dashboard-offline.log')
+}
+
+Invoke-Check '微信受控快捷工作流离线测试' {
+    Invoke-Logged -LogName 'run-wechat-controlled-offline.log' -FilePath $PwshPath -Arguments @(
+        '-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\tests\run-wechat-controlled-offline.ps1')
+    ) | Out-Null
+    Get-LastMeaningfulLine (Join-Path $LogDir 'run-wechat-controlled-offline.log')
 }
 
 if ($SkipGradle) {
