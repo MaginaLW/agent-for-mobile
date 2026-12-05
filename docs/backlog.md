@@ -5,6 +5,19 @@
 
 ## 1. 下一轮任务安排
 
+### 阶段 7A 与阶段 7B 选项 II（2026-12-05 PA2553 真机验收闭环，随 [PR #97](https://github.com/MaginaLW/agent-for-mobile/pull/97) 合入 `main`）
+
+- **阶段 7A 已离线落地**：
+  - `scripts/run-daily-readonly.ps1`：`shopping` 套餐收紧为 `@('taobao')`（保留 `jd` 于白名单注册表）；新增 `.checks/daily-readonly.lock` 批级独占锁（`FileShare::None` 句柄判活、独立 `try/catch` 释放、`-DryRun` 不建锁）、`-ManageGatewayLifecycle`（冷/热态判定、前置预热失败标 `not_executed` 终止、`finally` 仅停自启 `GatewayService`）、严格模式安全的 `ConvertFrom-DailyBootstrapResult`，以及 `BatchId`/`GatewayLifecycle`/`未执行` 计数（`run-daily-readonly-offline.ps1` `15 passed`）。
+  - `scripts/tasks/bili-readonly-browse.md` 默认首步宏切换为 `bili_readonly_feed_prepare`（保留 `bili_readonly_prepare` 兜底说明）。
+  - `scripts/report-ledger.ps1` 新增 `-ByPeriod daily|weekly`（`Get-LedgerPeriodKey` 含 ISO 周跨月边界与不可解析时间戳 `'unknown'` 置尾）及 `total_in_tok`/`total_out_tok`（`[int64]`）（`report-ledger-offline.ps1` `10 passed`）。
+- **阶段 7B 选项 II 已离线落地**：
+  - `IntentTools.kt` `finishShareResult` 返回 `verification_scope`/`landed_activity`（`CHOOSER` 置双 `null`），`com.vivo.appfilter` 专项兜底改为仅停等现场用户处理（严禁 `app_launch` 绕行建议），并补齐非 `CHOOSER` 落地后包名一致性 fail-closed 复核；`ShareOutcomeTest.kt` 扩至 `11/11`（`:gateway` `695` Debug / `598` Release 单测与 Lint/Assemble 通过，`skillpack-sync-offline.ps1` `4 passed`、`bootstrap-gateway-offline.ps1` `7 passed`；首轮合流候选亦过 `check.ps1` `14/14`）。
+  - `scripts/tasks/m0-4-wechat-screenshot.md` 补齐 `landed_activity`/`verification_scope`/`foreground_app()` 核验与只选「文件传输助手」/`ConfirmOverlay` 纪律，新增零点击/零发送探针卡 `scripts/tasks/wechat-share-landing-probe.md`；`app/gateway/src/main/assets/skillpack/apps.json` 已按 PA2553 零发送探针实测入库 `share_landing_activities["com.tencent.mm"] = ["com.tencent.mm.ui.mvvm.MvvmContactListUI"]`。
+- **PA2553 阶段 7A/7B 实测闭环（2026-12-05，[12-05 验收记录](runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md)）**：
+  1. **阶段 7A 全线验通**：1A 冷态 `-Suite morning` 4/4 `success`（`76s`、`cold_started_and_stopped` → `(nothing)`）；1B 热借用 2/2 `success`（`43s`、`borrowed_existing` 未误停）；1C `xhs` 31s `success` 后，经 `Resolve-DispatchGatewayResult`（修复 Codex 0.171 双块二次包装解析并防数组绕过）及 `bili-readonly-browse.md` 延迟弹窗/超时交接默认拒绝收敛规则收口，Wave 3 复测 **`douyin`**（`21s` / `53,920` in_tok `success`）与 **`bili`**（`35s` / `140,100` in_tok `success`，实调关闭「暂不开启」并滚动汇总 5 条公开视频）全部通过，收尾自动停服归零。
+  2. **阶段 7B 全链验通（M0-4 现场人工确认发图闭环）**：零发送探针实测微信落地 `com.tencent.mm.ui.mvvm.MvvmContactListUI` 并填入 `apps.json` `share_landing_activities`；补充站规/M0-4 对 `source="ocr"` 目标按二次核验手势点选边界后，PA2553 Wave 3 `stage7b-m04-wechat-screenshot-r2-20261205` **1 轮 59s `success`**（`a-000034` Activity 级落地校验 → `a-000037` `ocr_reverify=exact_nav` 点选「文件传输助手」→ `a-000040 screen_capture` → `a-000041 ConfirmOverlay` 现场真人批准 `decided_via=overlay;context=rechecked` → `a-000042` 发送后核对进入会话），收尾停服与 5 项基线双读逐字复原。
+
 ### 已闭环基线与可选尾项
 
 - **M1-T 微信横屏全链闭环**：PA2553 横屏三起点（已聚焦右窗 `36s`、桌面启动 `48s`、左窗导航切入冷 `ChattingUI` + 底栏「可按住转文字」自动聚焦 `47s`）与获授权备稿 + 设备端 `ConfirmOverlay` 发送投递全链已随 [PR #47](https://github.com/MaginaLW/agent-for-mobile/pull/47)、[PR #79](https://github.com/MaginaLW/agent-for-mobile/pull/79)–[#83](https://github.com/MaginaLW/agent-for-mobile/pull/83) 全部真机验通；第二轮隔离 API 36 补充实验（[PR #75](https://github.com/MaginaLW/agent-for-mobile/pull/75)）已结案（`request-matrix` 收口为窄 AOSP 边界不进真机，`ime-menu` / `assistant-structure` 作为离线已验备选保留）。明细见 [起点 3 与确认卡投递](knowledge/apps/wechat.md#pa2553-起点-3-桌面就位确认卡发送投递与起点-2-根因定位) · [起点 2 与冷启聚焦闭环](knowledge/apps/wechat.md#pa2553-起点-2-左窗导航与冷-chattingui-自动聚焦实测闭环) · [补充实验收口](knowledge/apps/wechat.md#三项离线补充实验实测收口与第四路线cursoranchorinfo--4b-遥测)。
@@ -46,8 +59,8 @@
 
 - M1b 占位工具与通知只读通道：阶段 6B-3a 已在 PA2553 完成只读 `notifications_list`（`Level.R`）真机全矩阵验收闭环（[11-28 验收记录](runs/2026-11-28-PA2553-阶段6B-3a通知只读通道真机验收.md)），2026-11-29 已进一步纳入宏引擎并完成 `notifications_readonly_digest` 负例+正例真机转正（[11-29 验收记录](runs/2026-11-29-PA2553-阶段6B-3b与抖音只读扩展及日常编排验收.md)）；`notification_reply`、`ui_diff`、Shizuku 强停（`app_stop`）仍维持从 `tools/list` 下架未注册，按需实施与必验失败路径见 [能力现状](knowledge/android/m1b-capabilities.md)。
 - 语义意图生产接线：阶段 6B-1 已完成生产接线并经 PA2553 真机验收闭环（[语义意图 spec §5](specs/2026-08-02-语义意图审批-design.md#5-落地切分与进度) · [11-27 验收记录](runs/2026-11-27-PA2553-阶段6B-1语义意图审批真机验收.md)）。
-- 分享落地 activity 白名单：必须来自真机观测，没有观测就保持空。
-- 微信相关任务（M0-2/M0-4 发消息、发图）：PA2553 横屏 M0-2 文本备稿与 `ConfirmOverlay` 发送投递已实机验通（[实测闭环](knowledge/apps/wechat.md#pa2553-起点-3-桌面就位确认卡发送投递与起点-2-根因定位)）；M0-4 跨应用发图与标准竖屏 P0 仍按需后置（[标准入口](runbooks/P0-safety-hard-gate-smoke.md#2-标准入口) · [平板知识](knowledge/android/tablet.md) · [微信知识](knowledge/apps/wechat.md)），不恢复已删除的研究栈。
+- 分享落地 activity 白名单：必须来自真机观测，没有观测就保持空（已于 2026-12-05 在 PA2553 实测入库微信 `com.tencent.mm.ui.mvvm.MvvmContactListUI`）。
+- 微信相关任务（M0-2/M0-4 发消息、发图）：PA2553 横屏 M0-2 文本备稿与 `ConfirmOverlay` 发送投递已实机验通（[实测闭环](knowledge/apps/wechat.md#pa2553-起点-3-桌面就位确认卡发送投递与起点-2-根因定位)）；PA2553 跨应用 M0-4 截图分享（`finishShareResult`、`MvvmContactListUI` Activity 落地复核、OCR 点选「文件传输助手」→ `ConfirmOverlay` 现场真人确认发图与发送后核对）已于 2026-12-05 实机全链验通；标准竖屏 P0 仍按需后置（[标准入口](runbooks/P0-safety-hard-gate-smoke.md#2-标准入口) · [平板知识](knowledge/android/tablet.md) · [微信知识](knowledge/apps/wechat.md)），不恢复已删除的研究栈。
 - 语音/分享入口按需再做；M3 后续宏扩展与排查见 [阶段 4 主线](#1-下一轮任务安排)。
 
 ## 3. 有效决定

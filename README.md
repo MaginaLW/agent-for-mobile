@@ -23,7 +23,7 @@
 | `scripts/dispatch.ps1` | 派单入口（Codex + gateway） |
 | `scripts/bootstrap-gateway.ps1` | PA2553 冷态网关显式起服与只读无障碍核验 |
 | `scripts/run-daily-readonly.ps1` | 一键日常只读任务编排与脱敏简报汇总 |
-| `scripts/report-ledger.ps1` | 派单台账聚合与按宏细分统计 |
+| `scripts/report-ledger.ps1` | 派单台账聚合与按宏/周期细分统计 |
 | `scripts/run-p0-safety-smoke.ps1` | 危险动作硬门的监督式真机跑测 |
 | `scripts/run-local-testbench.ps1` | 本地 AVD 测试台 |
 | `scripts/check.ps1` | 提交前一键离线检查 |

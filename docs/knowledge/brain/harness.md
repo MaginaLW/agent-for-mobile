@@ -351,3 +351,14 @@ generic reader 与 helper 专属 strict reader 的数值规则不同（如合法
 - **现象**：每轮运行把原件、AVD 副本、候选 worktree 都留在 `.checks/<轮次>/`，到 11-15 累计约 77 GB，其中单轮最多 23 GB。
 - **做法**：运行结论写进文档后，删除对应轮次目录；保留 `gradle-home`、`android-user-home`、`t` 以及仍在使用的驱动脚本目录。
 - **坑**：Codex 沙箱账户创建的 `tmp/hsperfdata_*` 目录对当前用户只读，普通删除报 Access denied；不改 ACL 或提权，留给用户以管理员身份处理。
+
+## Gradle 8.9 离线缓存超 30 天触发 GC 淘汰（2026-12-05）
+
+- **适用条件**：保留 `--offline --dependency-verification=strict` 执行本地构建或 `scripts/check.ps1` 时，若目标 Gradle 用户目录缓存已超过 30 天未刷新（如建于 `2026-11-01` 的 `.checks/gradle-home` 在 `2026-12-05` 跑测），Gradle 8.9 默认缓存 GC 会淘汰 `caches/modules-2/files-2.1` 中过期依赖条目，导致配置或 AAR 元数据解析失败。
+- **有效做法**：严禁关闭或放宽 `--dependency-verification=strict`。先征得用户确认，对目标 Gradle 用户目录保持 `--dependency-verification=strict` 执行一次在线 Gradle 构建/测试（仅去掉 `--offline`）补齐缓存，再恢复 `scripts/check.ps1` 的 `--offline` 常态门禁。
+
+## Codex 0.171 对 `screen_capture` 双块响应二次包装触发 `trace-invalid-or-incomplete`（2026-12-05 PA2553 实测已修复）
+
+- **现象**：2026-12-05 `-Suite social` 中 `douyin` 实际已调 `screen_capture`（`a-000066 OK`）并正常输出「结果：成功」与 `turn.completed`（`115,768` in_tok），但台账仍误记 `fail / reported-fail | trace-invalid-or-incomplete`。
+- **根因**：`screen_capture` 返回 `text + image` 双块后，Codex 0.171 将完整 MCP 响应二次包装为 `content[0].text = "{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"ok\\\":true,...}\"},{\"type\":\"image\",...}]}"`，导致 `Read-DispatchTraceTranscript` 在外层 JSON 对象未找到布尔 `ok` 键而抛出 `Codex gateway mcp_tool_call item_2 的结果缺少 JSON boolean ok`（[12-05 验收记录](../../runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md)）。
+- **已收口做法**：在 [dispatch-brain.ps1](../../../scripts/lib/dispatch-brain.ps1) 新增 `Resolve-DispatchGatewayResult`，仅对缺失顶层 `ok` 且含 `content` 数组的响应严格解包 **1** 层（大小写敏感匹配 `text`/`image`、用 `Get-DispatchPropertyValue` 防 PowerShell 单元素数组展开绕过、透传内层 `isError`、丢弃大图 base64、拒绝混合 `ok+content` 或三层嵌套），并在 [dispatch-offline.ps1](../../../scripts/tests/dispatch-offline.ps1) 补齐正/负例测试；已由真实保存 `douyin` trace 回放、PA2553 `m3-daily-douyin-20261205-125901`（21s `success`）及 M0-4 `a-000040 screen_capture(risk_review)`（59s `success`）全链实证闭环。

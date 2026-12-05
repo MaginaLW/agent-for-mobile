@@ -35,17 +35,60 @@ $savedEnv = @{
     RDR_MOCK_BOOTSTRAP_LOG = $env:RDR_MOCK_BOOTSTRAP_LOG
     RDR_MOCK_SCENARIO      = $env:RDR_MOCK_SCENARIO
     RDR_MOCK_BOOT_FAIL     = $env:RDR_MOCK_BOOT_FAIL
+    RDR_MOCK_BOOT_COLD     = $env:RDR_MOCK_BOOT_COLD
+    RDR_MOCK_BOOT_MALFORMED = $env:RDR_MOCK_BOOT_MALFORMED
+    RDR_MOCK_ADB_LOG       = $env:RDR_MOCK_ADB_LOG
+    RDR_MOCK_ADB_STATE     = $env:RDR_MOCK_ADB_STATE
     RDR_MOCK_CAPTURE_DIR   = $env:RDR_MOCK_CAPTURE_DIR
 }
 
 try {
     $mockDispatch = Join-Path $scratch 'mock-dispatch.ps1'
     $mockBootstrap = Join-Path $scratch 'mock-bootstrap.ps1'
+    $mockAdb = Join-Path $scratch 'mock-adb.cmd'
     $ledgerFile = Join-Path $scratch 'ledger.csv'
     $dispatchLog = Join-Path $scratch 'dispatch-calls.jsonl'
     $bootstrapLog = Join-Path $scratch 'bootstrap-calls.jsonl'
+    $adbLog = Join-Path $scratch 'adb-calls.log'
+    $adbStateFile = Join-Path $scratch 'adb-svc.state'
     $captureDir = Join-Path $scratch 'captured-tasks'
     New-Item -ItemType Directory -Path $captureDir -Force | Out-Null
+
+    $mockAdbBody = @'
+@echo off
+setlocal EnableExtensions
+>>"%RDR_MOCK_ADB_LOG%" echo %*
+
+if "%~1"=="shell" goto :do_shell
+goto :unsupported
+
+:do_shell
+if "%~2"=="dumpsys" if "%~3"=="activity" if "%~4"=="services" goto :do_dumpsys_svc
+if "%~2"=="run-as" if "%~3"=="dev.magina.gateway" if "%~4"=="am" if "%~5"=="stopservice" goto :do_stopservice
+goto :unsupported
+
+:do_stopservice
+if not "%RDR_MOCK_ADB_STATE%"=="" >"%RDR_MOCK_ADB_STATE%" echo absent
+echo Service stopped
+exit /b 255
+
+:do_dumpsys_svc
+set "CUR_SVC=absent"
+if not "%RDR_MOCK_ADB_STATE%"=="" if exist "%RDR_MOCK_ADB_STATE%" set /p CUR_SVC=<"%RDR_MOCK_ADB_STATE%"
+if /I "%CUR_SVC%"=="foreground" goto :svc_fg
+echo (nothing)
+exit /b 0
+
+:svc_fg
+echo   * ServiceRecord{1234 u0 dev.magina.gateway/.GatewayService}
+echo     isForeground=true foregroundId=1
+exit /b 0
+
+:unsupported
+echo unsupported adb command: %* 1>&2
+exit /b 9
+'@
+    Set-Content -LiteralPath $mockAdb -Value $mockAdbBody -Encoding ascii
 
     $mockDispatchBody = @'
 param(
@@ -220,6 +263,11 @@ $rec = [ordered]@{
 } | ConvertTo-Json -Compress
 Add-Content -LiteralPath $env:RDR_MOCK_BOOTSTRAP_LOG -Value $rec -Encoding utf8
 
+if ($env:RDR_MOCK_BOOT_MALFORMED -ceq '1') {
+    Write-Output '{"foo":1}'
+    exit 0
+}
+
 if ($env:RDR_MOCK_BOOT_FAIL -ceq '1') {
     $obj = [pscustomobject]@{
         Ok = $false
@@ -233,27 +281,52 @@ if ($env:RDR_MOCK_BOOT_FAIL -ceq '1') {
     exit 1
 }
 
+$isCold = $false
+if ($env:RDR_MOCK_BOOT_COLD -ceq '1') {
+    $curSvc = 'absent'
+    if ($env:RDR_MOCK_ADB_STATE -and (Test-Path -LiteralPath $env:RDR_MOCK_ADB_STATE -PathType Leaf)) {
+        $curSvc = ([IO.File]::ReadAllText($env:RDR_MOCK_ADB_STATE, [Text.Encoding]::ASCII)).Trim()
+    }
+    if ($curSvc -ine 'foreground') {
+        $isCold = $true
+        if ($env:RDR_MOCK_ADB_STATE) {
+            [IO.File]::WriteAllText($env:RDR_MOCK_ADB_STATE, 'foreground', [Text.Encoding]::ASCII)
+        }
+    }
+}
+
 $okObj = [pscustomobject]@{
     Ok = $true
-    Status = 'already_running'
-    ColdStarted = $false
+    Status = if ($isCold) { 'cold_started' } else { 'already_running' }
+    ColdStarted = $isCold
     ReturnedHome = [bool]$ReturnHome
     ServiceState = 'foreground'
-    Message = 'mock ok'
+    Message = if ($isCold) { 'mock cold started' } else { 'mock ok' }
 }
 if ($Json) { $okObj | ConvertTo-Json -Depth 4 }
 exit 0
 '@
     Set-Content -LiteralPath $mockBootstrap -Value $mockBootstrapBody -Encoding utf8
 
-    function Reset-MockState([string]$Scenario = 'all_success', [bool]$BootFail = $false) {
+    function Reset-MockState(
+        [string]$Scenario = 'all_success',
+        [bool]$BootFail = $false,
+        [bool]$BootCold = $false,
+        [string]$InitialSvcState = 'absent',
+        [bool]$BootMalformed = $false
+    ) {
         $env:RDR_MOCK_LEDGER = $ledgerFile
         $env:RDR_MOCK_DISPATCH_LOG = $dispatchLog
         $env:RDR_MOCK_BOOTSTRAP_LOG = $bootstrapLog
         $env:RDR_MOCK_SCENARIO = $Scenario
         $env:RDR_MOCK_BOOT_FAIL = if ($BootFail) { '1' } else { '0' }
+        $env:RDR_MOCK_BOOT_COLD = if ($BootCold) { '1' } else { '0' }
+        $env:RDR_MOCK_BOOT_MALFORMED = if ($BootMalformed) { '1' } else { '0' }
+        $env:RDR_MOCK_ADB_LOG = $adbLog
+        $env:RDR_MOCK_ADB_STATE = $adbStateFile
         $env:RDR_MOCK_CAPTURE_DIR = $captureDir
-        Remove-Item -LiteralPath $ledgerFile, $dispatchLog, $bootstrapLog -Force -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath $adbStateFile -Value $InitialSvcState -NoNewline -Encoding ascii
+        Remove-Item -LiteralPath $ledgerFile, $dispatchLog, $bootstrapLog, $adbLog -Force -ErrorAction SilentlyContinue
         Get-ChildItem -LiteralPath $captureDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
@@ -292,10 +365,14 @@ exit 0
         }
         $suites = Get-DailyReadonlySuites
         Assert-True ((@($suites['social']) -join ',') -ceq 'xhs,bili,douyin') 'social 套餐应为 xhs,bili,douyin'
-        foreach ($suiteName in @('morning', 'social', 'builtin', 'shopping')) {
+        foreach ($suiteName in @('morning', 'social', 'builtin')) {
             $planCheck = Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot -Suite $suiteName
             Assert-True ($planCheck.Items.Count -ge 2) "套餐 $suiteName 应至少包含 2 项有效只读任务"
         }
+        $shopPlanCheck = Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot -Suite 'shopping'
+        Assert-True ($shopPlanCheck.Items.Count -eq 1 -and $shopPlanCheck.Items[0].Key -ceq 'taobao') 'shopping 套餐应仅包含 taobao'
+        $explicitShopPlan = Resolve-DailyReadonlyTaskPlan -RepoRoot $repoRoot -Tasks @('taobao', 'jd')
+        Assert-True ($explicitShopPlan.Items.Count -eq 2 -and $explicitShopPlan.Items[1].Key -ceq 'jd') '-Tasks taobao,jd 仍应可显式调度 jd'
         Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '拒绝非法输入时不得调用 dispatch'
         Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) '拒绝非法输入时不得调用 bootstrap'
     }
@@ -323,10 +400,11 @@ exit 0
         Assert-True ($dispatches[3].slug -match '^m3-daily-notifications-') '第 4 项应为 notifications'
         Assert-True ($dispatches[0].timeout_min -eq 5) '默认 TimeoutMin 应为 5'
 
-        # settings/notifications 不开 UI；weather -> calendar 切换不同 UI App，应仅调 1 次 bootstrap -ReturnHome -Json
+        # 批次前置预热 1 次 + weather -> calendar 切换不同 UI App 1 次，共应调 2 次 bootstrap
         $boots = @(Read-JsonlLog $bootstrapLog)
-        Assert-True ($boots.Count -eq 1) "weather->calendar 切不同 UI App 应调 1 次 bootstrap，实际 $($boots.Count)"
-        Assert-True ($boots[0].return_home -and $boots[0].json) 'bootstrap 必须传 -ReturnHome -Json'
+        Assert-True ($boots.Count -eq 2) "morning 批次预热 + weather->calendar 应调 2 次 bootstrap，实际 $($boots.Count)"
+        Assert-True ($boots[0].return_home -and $boots[0].json) '批次预热 bootstrap 必须传 -ReturnHome -Json'
+        Assert-True ($boots[1].return_home -and $boots[1].json) '任务间 bootstrap 必须传 -ReturnHome -Json'
 
         $mdFiles = @(Get-ChildItem -LiteralPath $summaryDir -Filter 'daily-*-morning.md' -File)
         Assert-True ($mdFiles.Count -eq 1) "应写入 1 份 daily-*-morning.md 简报，实际 $($mdFiles.Count)"
@@ -339,6 +417,8 @@ exit 0
         Assert-True (-not $mdText.Contains('654321', [StringComparison]::Ordinal)) '简报不得泄露明文验证码'
         Assert-True ($mdText.Contains('<redacted-hex>', [StringComparison]::Ordinal) -and $mdText.Contains('Bearer <redacted>', [StringComparison]::Ordinal)) '简报应保留脱敏占位标记'
         Assert-True ($mdText.Contains('成功 **4**', [StringComparison]::Ordinal)) '简报应汇总成功计数'
+        Assert-True ($mdText.Contains('未执行 **0**', [StringComparison]::Ordinal)) '简报应显式区分未执行计数'
+        Assert-True ($mdText.Contains('borrowed_existing', [StringComparison]::Ordinal)) '简报应记录网关生命周期'
     }
 
     Test-Case 'return_home_between_tasks_respects_flag_and_same_app_dedup' {
@@ -348,11 +428,13 @@ exit 0
             -RepoRoot $repoRoot `
             -Tasks @('filemanager', 'notes') `
             -ReturnHomeBetweenTasks:$false `
+            -ManageGatewayLifecycle:$false `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
             -SummaryDir $summaryOff
         Assert-True $runOff.Ok '关闭 ReturnHomeBetweenTasks 时任务应成功'
+        Assert-True ($runOff.GatewayLifecycle -ceq 'managed_per_task') '关闭 ManageGatewayLifecycle 时状态应为 managed_per_task'
         Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) '-ReturnHomeBetweenTasks:$false 不得调用 bootstrap'
 
         Reset-MockState
@@ -360,6 +442,7 @@ exit 0
         $runOn = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('filemanager', 'notes') `
+            -ManageGatewayLifecycle:$false `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -373,6 +456,7 @@ exit 0
         $runSame = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('weather', 'weather') `
+            -ManageGatewayLifecycle:$false `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
@@ -523,14 +607,14 @@ exit 0
         $summaryShop = Join-Path $scratch 'summary-shop'
         $runShop = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
-            -Suite 'shopping' `
+            -Tasks @('taobao', 'jd') `
             -FailFast `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
             -LedgerPath $ledgerFile `
             -SummaryDir $summaryShop
         Assert-True $runShop.Ok 'taobao success + jd paused 不应失败'
-        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 2) 'shopping 应完成 2 项'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 2) '-Tasks taobao,jd 应完成 2 项'
         Assert-True ($runShop.Results[1].Result -ceq 'paused') 'jd 应记录 paused'
 
         # 成功输出里提及 E_PERM_MISSING/E_BLOCKED 不得误判短路
@@ -546,12 +630,13 @@ exit 0
         Assert-True $runNoFp.Ok '成功观察文本提及错误码不得误触发短路'
         Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 2) '两项均应执行完成'
 
-        # bootstrap 失败配合 -FailFast 应安全短路
+        # 任务间 bootstrap 失败配合 -FailFast 应安全短路（关闭批次级管理以隔离任务间行为）
         Reset-MockState -Scenario 'all_success' -BootFail $true
         $summaryBootFail = Join-Path $scratch 'summary-bootfail'
         $runBootFail = Invoke-DailyReadonlyOrchestration `
             -RepoRoot $repoRoot `
             -Tasks @('weather', 'clock', 'calendar') `
+            -ManageGatewayLifecycle:$false `
             -FailFast `
             -DispatchScriptPath $mockDispatch `
             -BootstrapScriptPath $mockBootstrap `
@@ -583,6 +668,186 @@ exit 0
         Assert-True ($LASTEXITCODE -eq 0) "social -Keyword -DryRun 应成功，exit=$LASTEXITCODE；输出：$($drySocialOut | Out-String)"
         $leftover = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot '.checks') -Filter 'daily-task-*.md' -ErrorAction SilentlyContinue)
         Assert-True ($leftover.Count -eq 0) 'DryRun 带 -Keyword 后不得残留临时文件'
+    }
+
+    Test-Case 'batch_cold_start_owns_and_stops_gateway_service_ignoring_exit_255' {
+        Reset-MockState -Scenario 'all_success' -BootCold $true -InitialSvcState 'absent'
+        $summaryCold = Join-Path $scratch 'summary-cold-start'
+        $runCold = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('weather', 'calendar') `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryCold
+        Assert-True $runCold.Ok '冷态起服批次应成功'
+        Assert-True ($runCold.BatchId -ceq "daily-$($runCold.RunStamp)-$($runCold.Tag)") 'BatchId 格式不符'
+        Assert-True ($runCold.GatewayLifecycle -ceq 'cold_started_and_stopped') "冷态起服后应停服并验证，实际：$($runCold.GatewayLifecycle)"
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 2) 'weather 与 calendar 均应派单'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 2) '应执行 1 次前置冷起服 + 1 次任务间回桌面'
+        Assert-True (Test-Path -LiteralPath $adbLog -PathType Leaf) '冷态起服结束必须调用 mock-adb 停服'
+        $adbLines = @(Get-Content -LiteralPath $adbLog -Encoding ascii)
+        $stopCalls = @($adbLines | Where-Object { $_ -match 'am stopservice' })
+        $dumpsysCalls = @($adbLines | Where-Object { $_ -match 'dumpsys activity services' })
+        Assert-True ($stopCalls.Count -eq 1) "归属冷起服的服务应精确停服 1 次，实际 $($stopCalls.Count)"
+        Assert-True ($dumpsysCalls.Count -ge 1) '停服后应轮询 dumpsys 验证 absent'
+        $mdCold = Get-Content -LiteralPath $runCold.SummaryPath -Raw -Encoding utf8
+        Assert-True ($mdCold.Contains($runCold.BatchId, [StringComparison]::Ordinal)) '简报应包含 BatchId'
+        Assert-True ($mdCold.Contains('cold_started_and_stopped', [StringComparison]::Ordinal)) '简报应记录 cold_started_and_stopped'
+    }
+
+    Test-Case 'batch_hot_borrow_already_running_never_stops_existing_service' {
+        Reset-MockState -Scenario 'all_success' -BootCold $false -InitialSvcState 'foreground'
+        $summaryHot = Join-Path $scratch 'summary-hot-borrow'
+        $runHot = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('weather', 'calendar') `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryHot
+        Assert-True $runHot.Ok '热借用现有网关服务时批次应成功'
+        Assert-True ($runHot.GatewayLifecycle -ceq 'borrowed_existing') "热借用生命周期应为 borrowed_existing，实际：$($runHot.GatewayLifecycle)"
+        $stopCount = if (Test-Path -LiteralPath $adbLog -PathType Leaf) {
+            @(Get-Content -LiteralPath $adbLog -Encoding ascii | Where-Object { $_ -match 'stopservice' }).Count
+        } else { 0 }
+        Assert-True ($stopCount -eq 0) "借用既有服务不得调用 stopservice，实际 $stopCount"
+        $mdHot = Get-Content -LiteralPath $runHot.SummaryPath -Raw -Encoding utf8
+        Assert-True ($mdHot.Contains('borrowed_existing', [StringComparison]::Ordinal)) '简报应记录 borrowed_existing'
+    }
+
+    Test-Case 'batch_prewarm_failure_aborts_without_dispatch_and_writes_not_executed_summary' {
+        Reset-MockState -Scenario 'all_success' -BootFail $true
+        $summaryPrewarmFail = Join-Path $scratch 'summary-prewarm-fail'
+        $cliOut = & $pwshPath -NoProfile -File $scriptPath `
+            -Tasks 'settings,weather,calendar' `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryPrewarmFail 2>&1
+        $cliExit = $LASTEXITCODE
+        Assert-True ($cliExit -eq 1) "前置预热失败 CLI 应以退出码 1 结束，实际 $cliExit"
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 1) '前置预热失败只应调用 1 次 bootstrap'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '前置预热失败后不得调用 dispatch'
+        $mdFiles = @(Get-ChildItem -LiteralPath $summaryPrewarmFail -Filter 'daily-*.md' -File)
+        Assert-True ($mdFiles.Count -eq 1) '前置预热失败也必须写入简报'
+        $mdFail = Get-Content -LiteralPath $mdFiles[0].FullName -Raw -Encoding utf8
+        Assert-True ($mdFail.Contains('bootstrap_failed', [StringComparison]::Ordinal)) '简报应记录 bootstrap_failed'
+        Assert-True ($mdFail.Contains('batch-bootstrap-failed', [StringComparison]::Ordinal)) '简报应记录 batch-bootstrap-failed'
+        Assert-True ($mdFail.Contains('未执行 **3**', [StringComparison]::Ordinal)) '简报应单独汇总 未执行 **3**'
+        Assert-True ($mdFail.Contains('失败 **0**', [StringComparison]::Ordinal)) 'not_executed 不得混入 失败 计数'
+    }
+
+    Test-Case 'mid_batch_safety_short_circuit_still_stops_cold_started_gateway_service' {
+        Reset-MockState -Scenario 'safety_denied_filemanager' -BootCold $true -InitialSvcState 'absent'
+        $summaryMidStop = Join-Path $scratch 'summary-mid-shortcircuit-stop'
+        $runMid = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('weather', 'filemanager', 'notes') `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryMidStop
+        Assert-True (-not $runMid.Ok) '命中 safety-denied 时批次应失败'
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 2) 'safety-denied 短路后不得重试或继续 notes'
+        Assert-True ($runMid.Results[2].Result -ceq 'skipped') 'notes 应标记为 skipped'
+        Assert-True ($runMid.GatewayLifecycle -ceq 'cold_started_and_stopped') "中途短路后仍必须清理冷起服网关，实际：$($runMid.GatewayLifecycle)"
+        Assert-True (Test-Path -LiteralPath $adbLog -PathType Leaf) '中途短路清理必须调用 mock-adb'
+        $stopCalls = @(Get-Content -LiteralPath $adbLog -Encoding ascii | Where-Object { $_ -match 'am stopservice' })
+        Assert-True ($stopCalls.Count -eq 1) "中途短路后仍应精确停服 1 次，实际 $($stopCalls.Count)"
+    }
+
+    Test-Case 'batch_lock_contention_fails_fast_before_bootstrap_or_dispatch' {
+        Reset-MockState -Scenario 'all_success'
+        $customLock = Join-Path $scratch 'custom-batch.lock'
+        $summaryLock = Join-Path $scratch 'summary-lock'
+        $holderStream = [IO.File]::Open($customLock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try {
+            Assert-Throws {
+                Invoke-DailyReadonlyOrchestration `
+                    -RepoRoot $repoRoot `
+                    -Tasks @('settings') `
+                    -BatchLockPath $customLock `
+                    -AdbCommand $mockAdb `
+                    -DispatchScriptPath $mockDispatch `
+                    -BootstrapScriptPath $mockBootstrap `
+                    -LedgerPath $ledgerFile `
+                    -SummaryDir $summaryLock
+            } '已有另一个日常只读编排批次正在运行'
+            Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) '锁冲突快速失败前不得调用 bootstrap'
+            Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '锁冲突快速失败前不得调用 dispatch'
+        }
+        finally {
+            $holderStream.Dispose()
+        }
+
+        # 持锁方释放后，编排完成后应释放句柄（保留锁文件）且调用方立即可重新独占获取该锁
+        Reset-MockState -Scenario 'all_success'
+        $runAfterLock = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('settings') `
+            -BatchLockPath $customLock `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryLock
+        Assert-True $runAfterLock.Ok '锁释放后批次应正常运行成功'
+        Assert-True (Test-Path -LiteralPath $customLock -PathType Leaf) '批锁文件应在磁盘保留，依赖 OS 独占句柄判锁而非删文件'
+        $reacquired = $null
+        try {
+            $reacquired = [IO.File]::Open($customLock, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            Assert-True ($null -ne $reacquired) '编排完成后应可立即重新独占获取批锁'
+        }
+        finally {
+            if ($null -ne $reacquired) { $reacquired.Dispose() }
+        }
+    }
+
+    Test-Case 'batch_prewarm_malformed_json_fails_safely_under_strict_mode' {
+        Reset-MockState -Scenario 'all_success' -BootMalformed $true
+        $summaryMalformed = Join-Path $scratch 'summary-malformed-boot'
+        $runMalformed = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('settings', 'weather') `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryMalformed
+        Assert-True (-not $runMalformed.Ok) '畸形 bootstrap JSON 应安全判定失败而非抛 PropertyNotFoundException'
+        Assert-True ($runMalformed.GatewayLifecycle -ceq 'bootstrap_failed') "畸形 JSON 生命周期应为 bootstrap_failed，实际：$($runMalformed.GatewayLifecycle)"
+        Assert-True ($runMalformed.ShortCircuitReason -ceq 'batch-bootstrap-failed:invalid-bootstrap-json') "短路原因不符：$($runMalformed.ShortCircuitReason)"
+        Assert-True (@(Read-JsonlLog $dispatchLog).Count -eq 0) '畸形 bootstrap JSON 不得进入派单'
+        Assert-True ($runMalformed.Results.Count -eq 2) '所有计划项均应记录为 not_executed'
+        foreach ($r in $runMalformed.Results) {
+            Assert-True ($r.Result -ceq 'not_executed' -and $r.FailReason -ceq 'batch-bootstrap-failed') "预期 not_executed/batch-bootstrap-failed，实际 $($r.Result)/$($r.FailReason)"
+        }
+    }
+
+    Test-Case 'dry_run_skips_lock_bootstrap_and_summary' {
+        Reset-MockState -Scenario 'all_success' -BootCold $true
+        $dryLock = Join-Path $scratch 'dryrun-should-not-exist.lock'
+        $summaryDryOnly = Join-Path $scratch 'summary-dryrun-case'
+        $runDry = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Tasks @('settings', 'weather') `
+            -DryRun `
+            -BatchLockPath $dryLock `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $summaryDryOnly
+        Assert-True $runDry.Ok 'DryRun 编排应成功'
+        Assert-True ($runDry.GatewayLifecycle -ceq 'dry_run') "DryRun 生命周期应为 dry_run，实际：$($runDry.GatewayLifecycle)"
+        Assert-True (-not (Test-Path -LiteralPath $dryLock)) 'DryRun 不得创建批锁文件'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) 'DryRun 不得调用 bootstrap'
+        Assert-True (-not (Test-Path -LiteralPath $summaryDryOnly)) 'DryRun 不得写入简报目录'
     }
 
     Write-Host "run daily readonly offline: $passed passed, 0 failed"

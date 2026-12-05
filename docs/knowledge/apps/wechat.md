@@ -451,6 +451,10 @@ API 36 隔离实验随后验证了一种独立对应方式。实验输入法读�
 
 - **无公开「直达指定聊天」深链**；`weixin://dl/*` 多已失效——以 UI/分享通道为主。
 - **分享直达** ✅（2026-07-17）：`am start -n com.tencent.mm/.ui.tools.ShareImgUI -a android.intent.action.SEND -t image/* --eu android.intent.extra.STREAM content://media/external/images/media/<id> --grant-read-uri-permission` 拉起「选择聊天」页。
+- **PA2553 分享落地与 M0-4 `ConfirmOverlay` 发图全链闭环（2026-12-05）**（[12-05 验收记录](../../runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md)）：
+  - 零发送探针（`stage7b-wechat-share-probe-20261205`，`27s success`）实测启动 `ShareImgUI` 后先闪过渡弹窗 `com.tencent.mm.ui.widget.dialog.u3`，约 `1.33s` 后稳定落地 **`com.tencent.mm.ui.mvvm.MvvmContactListUI`**（`title="选择聊天"`、`window_topology="single"`），已入库 `apps.json` `share_landing_activities["com.tencent.mm"]`；
+  - 首轮 M0-4（`stage7b-m04-wechat-screenshot-20261205`，`28s`）验证 `share_file` 精确返回 `verification_scope="activity"` 与 `landed_activity="com.tencent.mm.ui.mvvm.MvvmContactListUI"`，并定位新版 `MvvmContactListUI` 仅通过 OCR 暴露「文件传输助手」（`source="ocr"`, `role="text"`, `flags=""`, `confidence=0.5`）而被站规通用「`flags` 含 `C`」条款拦停；
+  - 在 [gateway-executor-preamble.md](../../../scripts/prompts/gateway-executor-preamble.md) 与 [m0-4-wechat-screenshot.md](../../../scripts/tasks/m0-4-wechat-screenshot.md) 明确区分 `source="a11y"`（须含 `C`）与 `source="ocr"`（`flags=""`、仅限任务卡明确目标并走网关二次核验坐标手势，仍受 `ConfirmOverlay` 约束）后，PA2553 复测 `stage7b-m04-wechat-screenshot-r2-20261205` **1 轮 59s `success`**（`a-000033..a-000042`：`share_file` Activity 级验证 → `a-000037` OCR 点选「文件传输助手」`ocr_reverify=exact_nav` → `a-000040 screen_capture(risk_review)` → `a-000041` 现场真人 `ConfirmOverlay`「允许」`decided_via=overlay;context=rechecked` → `a-000042` 发送后核对进入会话且无错误提示），全链闭环。
 - **ShareImgUI 选择页结构**（2026-07-19）：「最近转发」宫格 + 「最近聊天」列表（置顶群优先，文件传输助手不保证首屏）；搜索框/留言占位符深色模式下 OCR 漏识 ~40%（要重试）；点联系人行 → 「发送给:」确认弹窗（取消/发送/留言）。定位：find 短子串「文件传输」+ 手势翻页，或搜索框 IME 注入。
 - 通知 RemoteInput ⏳ 待补：需外部设备发消息、通知常驻时 `dumpsys notification --noredact`；预期阴性（国内版无直接回复）。
 

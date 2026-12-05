@@ -1180,6 +1180,107 @@ function Get-DispatchGatewayResultOutcome {
     return $(if ($isError -eq $true -or $ok -ne $true) { 'gateway-tool-failure' } else { 'success' })
 }
 
+function Resolve-DispatchGatewayResult {
+    param(
+        [AllowNull()]$RawResult,
+        [Parameter(Mandatory)][string]$Context
+    )
+
+    $envelope = ConvertFrom-DispatchResultEnvelope $RawResult
+    if ($null -eq $envelope) {
+        throw "$Context 缺少结构化结果。"
+    }
+
+    $nestedIsError = $false
+    $okProperty = $envelope.PSObject.Properties['ok']
+    $contentProperty = $envelope.PSObject.Properties['content']
+    if ($null -ne $okProperty -and $null -ne $contentProperty) {
+        throw "$Context 结果不能同时包含 ok 与 content。"
+    }
+
+    # Codex 0.171 会把多内容块（如 screen_capture 的 text + image）CallToolResult
+    # JSON 字符串包进外层 text block；这里严格仅解包这一层并保留内层 isError。
+    if ($null -eq $okProperty -and $null -ne $contentProperty) {
+        if ($contentProperty.Value -isnot [Array]) {
+            throw "$Context 嵌套结果 content 必须是数组。"
+        }
+        $innerIsErrorProp = $envelope.PSObject.Properties['isError']
+        $innerIsErrorSnakeProp = $envelope.PSObject.Properties['is_error']
+        if ($null -ne $innerIsErrorProp -and $null -ne $innerIsErrorSnakeProp) {
+            throw "$Context 嵌套结果不能同时包含 isError 与 is_error。"
+        }
+        $innerIsError = Get-DispatchPropertyValue $envelope 'isError'
+        if ($null -eq $innerIsError) { $innerIsError = Get-DispatchPropertyValue $envelope 'is_error' }
+        if ($null -ne $innerIsError -and $innerIsError -isnot [bool]) {
+            throw "$Context 嵌套结果的 isError 必须是 JSON boolean。"
+        }
+        $nestedIsError = ($innerIsError -eq $true)
+
+        $blocks = @($contentProperty.Value)
+        if ($blocks.Count -lt 1) {
+            throw "$Context 嵌套结果 content 不能为空。"
+        }
+
+        $textPayloads = [Collections.Generic.List[string]]::new()
+        foreach ($block in $blocks) {
+            if (-not (Test-DispatchJsonObject $block)) {
+                throw "$Context 嵌套结果 content block 必须是 JSON object。"
+            }
+            $type = Get-DispatchPropertyValue $block 'type'
+            if ($type -isnot [string]) {
+                throw "$Context 嵌套结果 content block type 必须是字符串。"
+            }
+            switch -CaseSensitive ($type) {
+                'text' {
+                    $textValue = Get-DispatchPropertyValue $block 'text'
+                    if (-not ($textValue -is [string]) -or [string]::IsNullOrEmpty([string]$textValue)) {
+                        throw "$Context 嵌套结果 text block 缺少非空字符串正文。"
+                    }
+                    $textPayloads.Add([string]$textValue)
+                }
+                'image' {
+                    $dataValue = Get-DispatchPropertyValue $block 'data'
+                    $mimeValue = Get-DispatchPropertyValue $block 'mimeType'
+                    if ($null -eq $mimeValue) { $mimeValue = Get-DispatchPropertyValue $block 'mime_type' }
+                    if (-not ($dataValue -is [string]) -or [string]::IsNullOrWhiteSpace([string]$dataValue) -or
+                        -not ($mimeValue -is [string]) -or [string]$mimeValue -notmatch '^image/[A-Za-z0-9.+-]+$') {
+                        throw "$Context 嵌套结果 image block 缺少合法 data/mimeType。"
+                    }
+                }
+                default {
+                    throw "$Context 嵌套结果含未知 content block：$type"
+                }
+            }
+        }
+        if ($textPayloads.Count -ne 1) {
+            throw "$Context 嵌套结果必须包含且仅包含 1 个 text block。"
+        }
+
+        try {
+            $unwrapped = ConvertFrom-Json -InputObject $textPayloads[0] -Depth 30 -NoEnumerate -ErrorAction Stop
+        }
+        catch {
+            throw "$Context 嵌套结果 text 不是合法 JSON。"
+        }
+        if (-not (Test-DispatchJsonObject $unwrapped)) {
+            throw "$Context 嵌套结果 text 必须是 JSON object。"
+        }
+        if ($null -ne $unwrapped.PSObject.Properties['content']) {
+            throw "$Context 不支持多层嵌套 content 包装。"
+        }
+        $envelope = $unwrapped
+    }
+
+    $outcome = Get-DispatchGatewayResultOutcome -RawResult $RawResult -Envelope $envelope -Context $Context
+    if ($nestedIsError -and $outcome -ceq 'success') {
+        $outcome = 'gateway-tool-failure'
+    }
+    return [pscustomobject]@{
+        Envelope = $envelope
+        Outcome  = $outcome
+    }
+}
+
 function ConvertTo-DispatchMobileTransportMarker {
     param([Parameter(Mandatory)]$Result)
 
@@ -1387,17 +1488,22 @@ function Read-DispatchTraceTranscript {
                             $call.ResultEnvelope = $itemError
                             continue
                         }
-                        $call.ResultEnvelope = if ($call.Server -ceq 'mobile') {
-                            ConvertTo-DispatchMobileTransportMarker $rawResult
+                        if ($call.Server -ceq 'mobile') {
+                            $call.ResultEnvelope = ConvertTo-DispatchMobileTransportMarker $rawResult
+                            $call.Outcome = 'success'
                         }
-                        else { ConvertFrom-DispatchResultEnvelope $rawResult }
-                        if ($null -eq $call.ResultEnvelope) { throw "Codex mcp_tool_call $id 缺少结构化结果。" }
-                        if ($call.Server -ceq 'gateway') {
-                            $call.Outcome = Get-DispatchGatewayResultOutcome -RawResult $rawResult `
-                                -Envelope $call.ResultEnvelope -Context "Codex gateway mcp_tool_call $id"
+                        elseif ($call.Server -ceq 'gateway') {
+                            $resolvedGatewayResult = Resolve-DispatchGatewayResult -RawResult $rawResult `
+                                -Context "Codex gateway mcp_tool_call $id"
+                            $call.ResultEnvelope = $resolvedGatewayResult.Envelope
+                            $call.Outcome = $resolvedGatewayResult.Outcome
                             if ($hasFailedGatewayResult -and $call.Outcome -ceq 'success') { $call.Outcome = 'failed' }
                         }
-                        else { $call.Outcome = 'success' }
+                        else {
+                            $call.ResultEnvelope = ConvertFrom-DispatchResultEnvelope $rawResult
+                            if ($null -eq $call.ResultEnvelope) { throw "Codex mcp_tool_call $id 缺少结构化结果。" }
+                            $call.Outcome = 'success'
+                        }
                     }
                     default { throw "Codex trace 含未授权 item.completed 类型：$itemType" }
                 }

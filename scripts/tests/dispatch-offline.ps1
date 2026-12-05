@@ -1275,6 +1275,95 @@ public static class Program {
         }
     }
 
+    Test-Case 'Codex gateway 多内容块双层包装结果解析与 fail-closed' {
+        $base = @(
+            '{"type":"thread.started","thread_id":"offline-thread-nested"}',
+            '{"type":"turn.started"}',
+            '{"type":"item.started","item":{"id":"call-1","type":"mcp_tool_call","server":"gateway","tool":"screen_capture","arguments":{}}}',
+            '',
+            '{"type":"item.completed","item":{"id":"message-1","type":"agent_message","text":"结果：成功"}}',
+            '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5}}'
+        )
+
+        $innerSuccess = '{"content":[{"type":"text","text":"{\"ok\":true,\"data\":{\"mime\":\"image/png\"},\"audit_id\":\"a-1\"}"},{"type":"image","data":"AAAA","mimeType":"image/png"}],"isError":false}'
+        $okWrapped = @($base)
+        $okWrapped[3] = (@{
+            type = 'item.completed'
+            item = @{
+                id = 'call-1'; type = 'mcp_tool_call'; server = 'gateway'; tool = 'screen_capture'; arguments = @{}
+                result = @{ content = @(@{ type = 'text'; text = $innerSuccess }) }
+                error = $null; status = 'completed'
+            }
+        } | ConvertTo-Json -Compress -Depth 10)
+        $okTranscript = Invoke-TranscriptFixture -Brain codex -Lines $okWrapped
+        Assert-True ($okTranscript.Terminal.Success -and $okTranscript.Calls.Count -eq 1 -and
+            $okTranscript.Calls[0].Outcome -ceq 'success') '双层包装 screen_capture 正常结果未判为 success。'
+        Assert-True ($okTranscript.Calls[0].ResultEnvelope.ok -eq $true -and
+            $okTranscript.Calls[0].ResultEnvelope.audit_id -ceq 'a-1') '双层包装结果未正确提取内层 gateway 信封。'
+        $serializedEnv = $okTranscript.Calls[0].ResultEnvelope | ConvertTo-Json -Compress -Depth 10
+        Assert-True ($null -eq $okTranscript.Calls[0].ResultEnvelope.PSObject.Properties['content'] -and
+            -not $serializedEnv.Contains('AAAA')) '双层包装结果不应把 image base64 或外层 content 泄漏到 ResultEnvelope。'
+
+        $innerIsError = '{"content":[{"type":"text","text":"{\"ok\":true,\"audit_id\":\"a-2\"}"},{"type":"image","data":"AAAA","mimeType":"image/png"}],"isError":true}'
+        $errFlagWrapped = @($base)
+        $errFlagWrapped[3] = (@{
+            type = 'item.completed'
+            item = @{
+                id = 'call-1'; type = 'mcp_tool_call'; server = 'gateway'; tool = 'screen_capture'; arguments = @{}
+                result = @{ content = @(@{ type = 'text'; text = $innerIsError }); isError = $false }
+                error = $null; status = 'completed'
+            }
+        } | ConvertTo-Json -Compress -Depth 10)
+        $errFlagTranscript = Invoke-TranscriptFixture -Brain codex -Lines $errFlagWrapped
+        Assert-True ($errFlagTranscript.Calls[0].Outcome -ceq 'gateway-tool-failure') `
+            '双层包装内层 isError=true 未判为 gateway-tool-failure。'
+
+        $innerOkFalse = '{"content":[{"type":"text","text":"{\"ok\":false,\"error\":\"E_FAILED\"}"},{"type":"image","data":"AAAA","mimeType":"image/png"}],"isError":false}'
+        $okFalseWrapped = @($base)
+        $okFalseWrapped[3] = (@{
+            type = 'item.completed'
+            item = @{
+                id = 'call-1'; type = 'mcp_tool_call'; server = 'gateway'; tool = 'screen_capture'; arguments = @{}
+                result = @{ content = @(@{ type = 'text'; text = $innerOkFalse }) }
+                error = $null; status = 'completed'
+            }
+        } | ConvertTo-Json -Compress -Depth 10)
+        $okFalseTranscript = Invoke-TranscriptFixture -Brain codex -Lines $okFalseWrapped
+        Assert-True ($okFalseTranscript.Calls[0].Outcome -ceq 'gateway-tool-failure') `
+            '双层包装内层 ok=false 未判为 gateway-tool-failure。'
+
+        $tripleNestedText = (@{ content = @(@{ type = 'text'; text = $innerSuccess }) } | ConvertTo-Json -Compress -Depth 10)
+        foreach ($badInner in @(
+            '{"ok":true,"content":[{"type":"image","data":"AAAA","mimeType":"image/png"}]}',
+            '{"content":[{"type":["text"],"text":"{\"ok\":true}"}]}',
+            '{"content":[{"type":"TEXT","text":"{\"ok\":true}"}]}',
+            '{"content":[{"type":"text","text":["{\"ok\":true}"]}]}',
+            '{"content":[{"type":"text","text":"{\"ok\":true}"},{"type":"image","data":["AAAA"],"mimeType":"image/png"}]}',
+            '{"content":[{"type":"text","text":"{\"ok\":true}"},{"type":"image","data":"AAAA","mimeType":["image/png"]}]}',
+            '{"content":[{"type":"text","text":"{\"ok\":true}"}],"isError":[false]}',
+            '{"content":[{"type":"text","text":"{\"ok\":true}"}],"isError":false,"is_error":true}',
+            '{"content":[{"type":"text","text":"{\"ok\":true}"},{"type":"text","text":"{\"ok\":true}"}]}',
+            '{"content":[{"type":"text","text":"{\"ok\":true}"},{"type":"image","mimeType":"image/png"}]}',
+            '{"content":[{"type":"text","text":"{\"ok\":true}"},{"type":"image","data":"AAAA","mimeType":"text/html"}]}',
+            '{"content":[{"type":"text","text":"{\"ok\":true}"},{"type":"script","text":"noop"}]}',
+            $tripleNestedText
+        )) {
+            $badLines = @($base)
+            $badLines[3] = (@{
+                type = 'item.completed'
+                item = @{
+                    id = 'call-1'; type = 'mcp_tool_call'; server = 'gateway'; tool = 'screen_capture'; arguments = @{}
+                    result = @{ content = @(@{ type = 'text'; text = $badInner }) }
+                    error = $null; status = 'completed'
+                }
+            } | ConvertTo-Json -Compress -Depth 10)
+            $rejected = $false
+            try { $null = Invoke-TranscriptFixture -Brain codex -Lines $badLines }
+            catch { $rejected = $true }
+            Assert-True $rejected "Codex gateway 非法嵌套/三层包装结果未被 fail-closed 拒绝：$badInner"
+        }
+    }
+
     Test-Case '非 codex brain 新请求在任何工具和仓库副作用前拒绝' {
         $effects = Get-RepoEffectState
         foreach ($badBrain in @('claude', 'CLAUDE', 'foo')) {
