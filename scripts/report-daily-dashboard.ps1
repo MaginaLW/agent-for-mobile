@@ -222,26 +222,38 @@ function Get-DailyDashboardData {
             $tagVal = if ($null -ne $tagProp -and $null -ne $tagProp.Value) { ConvertTo-DailyDesensitizedText -Text ([string]$tagProp.Value) } else { '' }
             $lcProp = $parsed.PSObject.Properties['gateway_lifecycle']
             $lcVal = if ($null -ne $lcProp -and $null -ne $lcProp.Value) { ConvertTo-DailyDesensitizedText -Text ([string]$lcProp.Value) } else { 'unknown' }
+            $smProp = $parsed.PSObject.Properties['session_mode']
+            $smVal = if ($null -ne $smProp -and -not [string]::IsNullOrWhiteSpace([string]$smProp.Value)) { ConvertTo-DailyDesensitizedText -Text ([string]$smProp.Value) } else { 'per-task' }
+
+            $plannedVal = Get-DashboardSafeInt64 $t 'planned'
+            $executedVal = Get-DashboardSafeInt64 $t 'executed'
+            $dispProp = $t.PSObject.Properties['dispatch_count']
+            $dispatchCountVal = if ($null -ne $dispProp -and $null -ne $dispProp.Value) { Get-DashboardSafeInt64 $t 'dispatch_count' } else { $executedVal }
+            $uncachedProp = $t.PSObject.Properties['total_uncached_in_tok']
+            $uncachedInVal = if ($null -ne $uncachedProp -and $null -ne $uncachedProp.Value) { Get-DashboardSafeInt64 $t 'total_uncached_in_tok' } else { $null }
 
             $validBatches.Add([pscustomobject]@{
-                batch_id             = (ConvertTo-DailyDesensitizedText -Text ([string]$batchIdProp.Value))
-                run_stamp            = $runStamp
-                started_at           = $startedAt
-                mode                 = $modeVal
-                tag                  = $tagVal
-                ok                   = $isOk
-                gateway_lifecycle    = $lcVal
-                short_circuit_reason = $scReason
-                planned              = (Get-DashboardSafeInt64 $t 'planned')
-                executed             = (Get-DashboardSafeInt64 $t 'executed')
-                success              = (Get-DashboardSafeInt64 $t 'success')
-                fail                 = (Get-DashboardSafeInt64 $t 'fail')
-                paused               = (Get-DashboardSafeInt64 $t 'paused')
-                skipped              = (Get-DashboardSafeInt64 $t 'skipped')
-                not_executed         = (Get-DashboardSafeInt64 $t 'not_executed')
-                total_dur_s          = (Get-DashboardSafeInt64 $t 'total_dur_s')
-                total_in_tok         = (Get-DashboardSafeInt64 $t 'total_in_tok')
-                total_out_tok        = (Get-DashboardSafeInt64 $t 'total_out_tok')
+                batch_id              = (ConvertTo-DailyDesensitizedText -Text ([string]$batchIdProp.Value))
+                run_stamp             = $runStamp
+                started_at            = $startedAt
+                mode                  = $modeVal
+                tag                   = $tagVal
+                session_mode          = $smVal
+                ok                    = $isOk
+                gateway_lifecycle     = $lcVal
+                short_circuit_reason  = $scReason
+                planned               = $plannedVal
+                executed              = $executedVal
+                dispatch_count        = $dispatchCountVal
+                success               = (Get-DashboardSafeInt64 $t 'success')
+                fail                  = (Get-DashboardSafeInt64 $t 'fail')
+                paused                = (Get-DashboardSafeInt64 $t 'paused')
+                skipped               = (Get-DashboardSafeInt64 $t 'skipped')
+                not_executed          = (Get-DashboardSafeInt64 $t 'not_executed')
+                total_dur_s           = (Get-DashboardSafeInt64 $t 'total_dur_s')
+                total_in_tok          = (Get-DashboardSafeInt64 $t 'total_in_tok')
+                total_uncached_in_tok = $uncachedInVal
+                total_out_tok         = (Get-DashboardSafeInt64 $t 'total_out_tok')
             })
         }
     }
@@ -253,10 +265,20 @@ function Get-DailyDashboardData {
     $totalPlanned = [int64]0
     $totalExecuted = [int64]0
     $totalNotExecuted = [int64]0
+    $totalDispatches = [int64]0
+    $totalBatchInTok = [int64]0
+    $totalBatchUncachedIn = [int64]0
+    $hasAnyBatchUncached = $false
     foreach ($b in $validBatches) {
         $totalPlanned += $b.planned
         $totalExecuted += $b.executed
         $totalNotExecuted += $b.not_executed
+        $totalDispatches += $b.dispatch_count
+        $totalBatchInTok += $b.total_in_tok
+        if ($null -ne $b.total_uncached_in_tok) {
+            $hasAnyBatchUncached = $true
+            $totalBatchUncachedIn += [int64]$b.total_uncached_in_tok
+        }
     }
     $batchSuccessRate = if ($totalBatches -gt 0) { [Math]::Round(($okBatches * 100.0) / $totalBatches, 1) } else { 0.0 }
 
@@ -265,23 +287,26 @@ function Get-DailyDashboardData {
         Select-Object -First 10 |
         ForEach-Object {
             [pscustomobject]@{
-                batch_id             = $_.batch_id
-                started_at           = $_.started_at
-                mode                 = $_.mode
-                tag                  = $_.tag
-                ok                   = $_.ok
-                gateway_lifecycle    = $_.gateway_lifecycle
-                short_circuit_reason = $_.short_circuit_reason
-                planned              = $_.planned
-                executed             = $_.executed
-                success              = $_.success
-                fail                 = $_.fail
-                paused               = $_.paused
-                skipped              = $_.skipped
-                not_executed         = $_.not_executed
-                total_dur_s          = $_.total_dur_s
-                total_in_tok         = $_.total_in_tok
-                total_out_tok        = $_.total_out_tok
+                batch_id              = $_.batch_id
+                started_at            = $_.started_at
+                mode                  = $_.mode
+                tag                   = $_.tag
+                session_mode          = $_.session_mode
+                ok                    = $_.ok
+                gateway_lifecycle     = $_.gateway_lifecycle
+                short_circuit_reason  = $_.short_circuit_reason
+                planned               = $_.planned
+                executed              = $_.executed
+                dispatch_count        = $_.dispatch_count
+                success               = $_.success
+                fail                  = $_.fail
+                paused                = $_.paused
+                skipped               = $_.skipped
+                not_executed          = $_.not_executed
+                total_dur_s           = $_.total_dur_s
+                total_in_tok          = $_.total_in_tok
+                total_uncached_in_tok = $_.total_uncached_in_tok
+                total_out_tok         = $_.total_out_tok
             }
         })
 
@@ -309,26 +334,36 @@ function Get-DailyDashboardData {
             total_planned_items      = $totalPlanned
             total_executed_items     = $totalExecuted
             total_not_executed_items = $totalNotExecuted
+            total_dispatch_count     = $totalDispatches
+            total_in_tok             = $totalBatchInTok
+            total_uncached_in_tok    = if ($hasAnyBatchUncached) { $totalBatchUncachedIn } else { $null }
             batch_success_rate_pct   = $batchSuccessRate
             malformed_batch_files    = @($malformedFiles | Sort-Object | ForEach-Object { ConvertTo-DailyDesensitizedText -Text $_ })
             recent_batches           = $recentBatches
         }
         attempts       = [pscustomobject]@{
-            runs              = $overall.runs
-            success           = $overall.success
-            fail              = $overall.fail
-            paused            = $overall.paused
-            timeout           = $overall.timeout
-            preflight_fail    = $overall.preflight_fail
-            success_rate_pct  = $overall.success_rate_pct
-            total_in_tok      = $overall.total_in_tok
-            total_out_tok     = $overall.total_out_tok
-            avg_in_tok        = $overall.avg_in_tok
-            avg_cache_hit_pct = $overall.avg_cache_hit_pct
-            daily_trend       = @($ledgerData.period_breakdown)
-            macro_breakdown   = @($ledgerData.macro_breakdown)
-            stage_breakdown   = @($ledgerData.stage_breakdown)
-            top_fail_reasons  = $topFailReasons
+            runs                         = $overall.runs
+            success                      = $overall.success
+            fail                         = $overall.fail
+            paused                       = $overall.paused
+            timeout                      = $overall.timeout
+            preflight_fail               = $overall.preflight_fail
+            policy_refusal               = $overall.policy_refusal
+            runtime_failure              = $overall.runtime_failure
+            unknown_interrupted          = $overall.unknown_interrupted
+            success_rate_pct             = $overall.success_rate_pct
+            operational_success_rate_pct = $overall.operational_success_rate_pct
+            total_in_tok                 = $overall.total_in_tok
+            total_out_tok                = $overall.total_out_tok
+            total_cache_read             = $overall.total_cache_read
+            total_uncached_in_tok        = $overall.total_uncached_in_tok
+            avg_in_tok                   = $overall.avg_in_tok
+            avg_uncached_in_tok          = $overall.avg_uncached_in_tok
+            avg_cache_hit_pct            = $overall.avg_cache_hit_pct
+            daily_trend                  = @($ledgerData.period_breakdown)
+            macro_breakdown              = @($ledgerData.macro_breakdown)
+            stage_breakdown              = @($ledgerData.stage_breakdown)
+            top_fail_reasons             = $topFailReasons
         }
     }
 }
@@ -353,11 +388,12 @@ function Format-DailyDashboardMarkdown {
     }
     if ($b.recent_batches.Count -gt 0) {
         $lines.Add('')
-        $lines.Add('| batch_id | mode | ok | planned | executed | not_executed | lifecycle | short_circuit | in_tok |')
-        $lines.Add('|---|---|---|---|---|---|---|---|---|')
+        $lines.Add('| batch_id | mode | session_mode | ok | planned | executed | dispatches | lifecycle | short_circuit | in_tok | uncached_in |')
+        $lines.Add('|---|---|---|---|---|---|---|---|---|---|---|')
         foreach ($rb in $b.recent_batches) {
             $okStr = if ($rb.ok) { 'true' } else { 'false' }
-            $lines.Add("| ``$(Format-DailyMarkdownCell $rb.batch_id)`` | ``$(Format-DailyMarkdownCell $rb.mode)`` | $okStr | $($rb.planned) | $($rb.executed) | $($rb.not_executed) | ``$(Format-DailyMarkdownCell $rb.gateway_lifecycle)`` | $(Format-DailyMarkdownCell $rb.short_circuit_reason) | $($rb.total_in_tok) |")
+            $uncachedCell = if ($null -ne $rb.total_uncached_in_tok) { [string]$rb.total_uncached_in_tok } else { '-' }
+            $lines.Add("| ``$(Format-DailyMarkdownCell $rb.batch_id)`` | ``$(Format-DailyMarkdownCell $rb.mode)`` | ``$(Format-DailyMarkdownCell $rb.session_mode)`` | $okStr | $($rb.planned) | $($rb.executed) | $($rb.dispatch_count) | ``$(Format-DailyMarkdownCell $rb.gateway_lifecycle)`` | $(Format-DailyMarkdownCell $rb.short_circuit_reason) | $($rb.total_in_tok) | $uncachedCell |")
         }
     }
     else {
@@ -368,9 +404,11 @@ function Format-DailyDashboardMarkdown {
     $lines.Add('## 派单尝试与额度（attempts）')
     $lines.Add('')
     $avgInStr = if ($null -ne $a.avg_in_tok) { [string]$a.avg_in_tok } else { '-' }
+    $avgUncachedStr = if ($null -ne $a.avg_uncached_in_tok) { [string]$a.avg_uncached_in_tok } else { '-' }
     $cacheStr = if ($null -ne $a.avg_cache_hit_pct) { "$($a.avg_cache_hit_pct)%" } else { '-' }
-    $lines.Add("- 尝试汇总：runs **$($a.runs)**（success **$($a.success)** · fail **$($a.fail)** · paused **$($a.paused)** · timeout **$($a.timeout)** · preflight_fail **$($a.preflight_fail)** · 成功率 **$($a.success_rate_pct)%**）")
-    $lines.Add("- Token 额度：``total_in=$($a.total_in_tok)`` · ``total_out=$($a.total_out_tok)`` · ``avg_in=$avgInStr`` · ``avg_cache_hit=$cacheStr``")
+    $lines.Add("- 尝试汇总：runs **$($a.runs)**（success **$($a.success)** · fail **$($a.fail)** · paused **$($a.paused)** · timeout **$($a.timeout)** · preflight_fail **$($a.preflight_fail)** · 总成功率 **$($a.success_rate_pct)%** · 排除策略拒绝运行成功率 **$($a.operational_success_rate_pct)%**）")
+    $lines.Add("- 失败分层：``policy_refusal=$($a.policy_refusal)`` · ``runtime_failure=$($a.runtime_failure)`` · ``unknown_interrupted=$($a.unknown_interrupted)``")
+    $lines.Add("- Token 额度：``total_in=$($a.total_in_tok)`` · ``total_uncached_in=$($a.total_uncached_in_tok)`` · ``total_out=$($a.total_out_tok)`` · ``avg_in=$avgInStr`` · ``avg_uncached_in=$avgUncachedStr`` · ``avg_cache_hit=$cacheStr``")
 
     if ($a.daily_trend.Count -gt 0) {
         $lines.Add('')

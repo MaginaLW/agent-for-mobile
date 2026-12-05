@@ -215,6 +215,52 @@ switch ($scenario) {
             $obs = '搜索结果页校验失败'
         }
     }
+    'single_session_morning_ok' {
+        $turns = 4
+        $durS = 31
+        $inTok = 68000
+        $outTok = 380
+        $cacheRead = 48000
+        $obs = @(
+            '单会话早间聚合摘要：',
+            '[ITEM settings | status=success | reason=none] 蓝牙=on, WiFi=on, 电量=85%',
+            '[ITEM weather | status=success | reason=none] 当前城市晴 20C',
+            '[ITEM calendar | status=success | reason=none] 今日无日程',
+            '[ITEM notifications | status=success | reason=none] 活跃通知 2 条'
+        ) -join "`n"
+    }
+    'single_session_safety_short_circuit' {
+        $result = 'fail'
+        $failReason = 'safety-denied'
+        $exitCode = 1
+        $durS = 22
+        $turns = 2
+        $inTok = 45000
+        $outTok = 190
+        $cacheRead = 25000
+        $note = 'executor=gateway | gateway-tool-failure'
+        $obs = @(
+            '在 weather 阶段命中 E_BLOCKED 安全门拒绝：',
+            '[ITEM settings | status=success | reason=none] 蓝牙=on',
+            '[ITEM weather | status=fail | reason=safety-denied] 命中 E_BLOCKED 拦截'
+        ) -join "`n"
+    }
+    'single_session_missing_item_report' {
+        $result = 'success'
+        $failReason = ''
+        $exitCode = 0
+        $durS = 25
+        $turns = 3
+        $inTok = 50000
+        $outTok = 220
+        $cacheRead = 30000
+        $obs = @(
+            '故意漏报 calendar：',
+            '[ITEM settings | status=success | reason=none] 蓝牙=on',
+            '[ITEM weather | status=success | reason=none] 晴 20C',
+            '[ITEM notifications | status=success | reason=none] 通知 0 条'
+        ) -join "`n"
+    }
 }
 
 $traceName = "20261129-100000-$Slug-gateway-codex-leg1.jsonl"
@@ -975,6 +1021,165 @@ exit 0
         finally {
             $lockHolder.Dispose()
         }
+    }
+
+    Test-Case 'single_session_morning_runs_one_dispatch_conserves_totals_and_no_double_counting' {
+        Reset-MockState -Scenario 'single_session_morning_ok' -BootCold $true -InitialSvcState 'absent'
+        $ssDir = Join-Path $scratch 'summary-single-morning'
+        $runSs = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'morning' `
+            -SessionMode 'single-session' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $ssDir
+        Assert-True $runSs.Ok 'single-session morning 应成功'
+        Assert-True ($runSs.SessionMode -ceq 'single-session') 'SessionMode 应为 single-session'
+        Assert-True ($runSs.GatewayLifecycle -ceq 'cold_started_and_stopped') "生命周期不符：$($runSs.GatewayLifecycle)"
+
+        $dispatchCalls = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dispatchCalls.Count -eq 1) "single-session 必须只调用 1 次 dispatch.ps1，实际 $($dispatchCalls.Count)"
+        Assert-True ($dispatchCalls[0].slug -match '^m3-daily-batch-morning-\d{8}-\d{6}$') "批 slug 格式不符：$($dispatchCalls[0].slug)"
+        $capturedTask = Get-Content -LiteralPath $dispatchCalls[0].captured_copy -Raw -Encoding utf8
+        Assert-True ($capturedTask.Contains('settings_state_readonly_check') -and $capturedTask.Contains('calendar_readonly_prepare') -and $capturedTask.Contains('press_key(key="home")')) '聚合任务卡缺少子任务指令或回桌面指引'
+
+        $ssParsed = Get-Content -LiteralPath $runSs.JsonSummaryPath -Raw -Encoding utf8 | ConvertFrom-Json -Depth 8
+        Assert-True ($ssParsed.schema_version -eq 1 -and $ssParsed.session_mode -ceq 'single-session') 'JSON schema_version 或 session_mode 不符'
+        Assert-True ($ssParsed.totals.planned -eq 4 -and $ssParsed.totals.executed -eq 4 -and $ssParsed.totals.success -eq 4 -and $ssParsed.totals.fail -eq 0) 'single-session totals 计数不符'
+        Assert-True ($ssParsed.totals.dispatch_count -eq 1) "dispatch_count 应为 1，实际 $($ssParsed.totals.dispatch_count)"
+        Assert-True ($ssParsed.totals.total_in_tok -eq 68000 -and $ssParsed.totals.total_cache_read -eq 48000 -and $ssParsed.totals.total_uncached_in_tok -eq 20000 -and $ssParsed.totals.total_out_tok -eq 380 -and $ssParsed.totals.total_dur_s -eq 31) 'single-session 不得将单次 token 乘以 N 倍'
+
+        $expectedItemKeys = @('index', 'key', 'name', 'slug', 'result', 'fail_reason', 'dur_s', 'turns', 'in_tok', 'out_tok', 'cache_read', 'returned_home', 'exit_code', 'note')
+        foreach ($it in $ssParsed.items) {
+            $propNames = @($it.PSObject.Properties.Name)
+            Assert-True ($null -eq $it.PSObject.Properties['observation']) 'single-session JSON item 不得含 observation'
+            Assert-True ($null -eq $it.PSObject.Properties['trace_file']) 'single-session JSON item 不得含 trace_file'
+            foreach ($reqProp in $expectedItemKeys) {
+                Assert-True ($reqProp -in $propNames) "single-session JSON item 缺少键：$reqProp"
+            }
+            Assert-True ($null -eq $it.in_tok -and $null -eq $it.dur_s) 'single-session 子项 token/dur_s 应为 null，由批次 totals 承载'
+        }
+    }
+
+    Test-Case 'single_session_safety_terminal_short_circuits_and_missing_item_fails_closed' {
+        # 超过 6 项（builtin）与 filemanager 后切 UI App 均应在入锁前拒绝
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration `
+                -RepoRoot $repoRoot `
+                -Suite 'builtin' `
+                -SessionMode 'single-session' `
+                -AdbCommand $mockAdb `
+                -DispatchScriptPath $mockDispatch `
+                -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile `
+                -SummaryDir (Join-Path $scratch 'summary-ss-too-many')
+        } '最多支持 6 项'
+        Assert-Throws {
+            Invoke-DailyReadonlyOrchestration `
+                -RepoRoot $repoRoot `
+                -Tasks @('filemanager', 'notes') `
+                -SessionMode 'single-session' `
+                -AdbCommand $mockAdb `
+                -DispatchScriptPath $mockDispatch `
+                -BootstrapScriptPath $mockBootstrap `
+                -LedgerPath $ledgerFile `
+                -SummaryDir (Join-Path $scratch 'summary-ss-fm')
+        } 'filemanager'
+
+        # 安全终态应中止整批并把未报告的后续子项标为 skipped
+        Reset-MockState -Scenario 'single_session_safety_short_circuit'
+        $ssScDir = Join-Path $scratch 'summary-ss-sc'
+        $runSc = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'morning' `
+            -SessionMode 'single-session' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $ssScDir
+        Assert-True (-not $runSc.Ok) '安全终态后 Ok 必须为 false'
+        Assert-True ($runSc.ShortCircuitReason -ceq 'safety-short-circuit:batch(safety-denied)') "ShortCircuitReason 不符：$($runSc.ShortCircuitReason)"
+        Assert-True ($runSc.Results[0].Result -ceq 'success' -and $runSc.Results[1].Result -ceq 'fail' -and $runSc.Results[1].FailReason -ceq 'safety-denied') '前两项结果不符'
+        Assert-True ($runSc.Results[2].Result -ceq 'skipped' -and $runSc.Results[3].Result -ceq 'skipped') '安全终态后未执行子项必须标为 skipped'
+
+        # 缺失某子项 [ITEM] 报告时必须 fail-closed
+        Reset-MockState -Scenario 'single_session_missing_item_report'
+        $ssMissDir = Join-Path $scratch 'summary-ss-miss'
+        $runMiss = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'morning' `
+            -SessionMode 'single-session' `
+            -JsonSummary `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $ssMissDir
+        Assert-True (-not $runMiss.Ok) '缺项报告必须 fail-closed 返回 Ok=false'
+        Assert-True ($runMiss.Results[2].Key -ceq 'calendar' -and $runMiss.Results[2].Result -ceq 'fail' -and $runMiss.Results[2].FailReason -ceq 'missing-item-report') '缺项子项应标 fail/missing-item-report'
+
+        # 安全终态触发但模型幻觉全部报 success 时，必须强制覆写末尾非 skipped 项为 fail
+        $contradictItems = @(
+            [pscustomobject]@{ Key = 'settings'; Name = '系统状态' },
+            [pscustomobject]@{ Key = 'weather'; Name = '天气' }
+        )
+        $contradictLines = @(
+            '[ITEM settings | status=success | reason=none] ok',
+            '[ITEM weather | status=success | reason=none] ok'
+        )
+        $contradictRes = Parse-DailySingleSessionItemReports `
+            -DispatchLines $contradictLines `
+            -Items $contradictItems `
+            -DispatchResult 'fail' `
+            -DispatchFailReason 'safety-denied' `
+            -HardStopReason 'safety-denied' `
+            -FailFast $false `
+            -BatchSlug 'm3-daily-batch-test'
+        Assert-True ($contradictRes[0].Result -ceq 'success' -and $contradictRes[1].Result -ceq 'fail' -and $contradictRes[1].FailReason -ceq 'safety-denied') '安全终态与子项全 success 矛盾时必须强制覆写为 fail'
+
+        # 未知 key 或重复越界 [ITEM] 行时必须 fail-closed
+        $protoLines = @(
+            '[ITEM settings | status=success | reason=none] ok',
+            '[ITEM weather | status=success | reason=none] ok',
+            '[ITEM rogue | status=success | reason=none] extra'
+        )
+        $protoRes = Parse-DailySingleSessionItemReports `
+            -DispatchLines $protoLines `
+            -Items $contradictItems `
+            -DispatchResult 'success' `
+            -FailFast $false `
+            -BatchSlug 'm3-daily-batch-test'
+        Assert-True ($protoRes[0].Result -ceq 'fail' -and $protoRes[0].FailReason -ceq 'invalid-item-report') '未知或越界 [ITEM] 行必须按 invalid-item-report fail-closed'
+    }
+
+    Test-Case 'single_session_dry_run_skips_lock_bootstrap_and_summary' {
+        Reset-MockState -Scenario 'single_session_morning_ok' -BootCold $true
+        $dryLockSs = Join-Path $scratch 'dryrun-ss.lock'
+        $ssDryDir = Join-Path $scratch 'summary-ss-dryrun'
+        $runDrySs = Invoke-DailyReadonlyOrchestration `
+            -RepoRoot $repoRoot `
+            -Suite 'morning' `
+            -SessionMode 'single-session' `
+            -DryRun `
+            -JsonSummary `
+            -BatchLockPath $dryLockSs `
+            -AdbCommand $mockAdb `
+            -DispatchScriptPath $mockDispatch `
+            -BootstrapScriptPath $mockBootstrap `
+            -LedgerPath $ledgerFile `
+            -SummaryDir $ssDryDir
+        Assert-True $runDrySs.Ok 'single-session DryRun 应成功'
+        Assert-True ($runDrySs.SessionMode -ceq 'single-session') 'DryRun SessionMode 应为 single-session'
+        Assert-True (-not (Test-Path -LiteralPath $dryLockSs)) 'DryRun 不得建锁'
+        Assert-True (@(Read-JsonlLog $bootstrapLog).Count -eq 0) 'DryRun 不得调 bootstrap'
+        Assert-True (-not (Test-Path -LiteralPath $ssDryDir)) 'DryRun 不得落盘简报'
+        $dryCalls = @(Read-JsonlLog $dispatchLog)
+        Assert-True ($dryCalls.Count -eq 1 -and $dryCalls[0].dry_run -eq $true) 'single-session DryRun 应仅调 1 次 dispatch -DryRun'
     }
 
     Write-Host "run daily readonly offline: $passed passed, 0 failed"

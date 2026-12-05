@@ -19,6 +19,8 @@ param(
     [ValidateSet('', 'morning', 'social', 'builtin', 'shopping')]
     [string]$Suite = '',
     [string[]]$Tasks = @(),
+    [ValidateSet('per-task', 'single-session')]
+    [string]$SessionMode = 'per-task',
     [string]$Keyword = '',
     [ValidateRange(1, 60)]
     [int]$TimeoutMin = 5,
@@ -44,7 +46,8 @@ $OutputEncoding = [Text.UTF8Encoding]::new($false)
 if (-not (Get-Command Get-GatewayForegroundServiceState -CommandType Function -ErrorAction SilentlyContinue)) {
     . (Join-Path $PSScriptRoot 'lib\dispatch-profile.ps1')
 }
-if (-not (Get-Command Build-DailyJsonSummaryObject -CommandType Function -ErrorAction SilentlyContinue)) {
+if (-not (Get-Command Build-DailyJsonSummaryObject -CommandType Function -ErrorAction SilentlyContinue) -or
+    -not (Get-Command Parse-DailySingleSessionItemReports -CommandType Function -ErrorAction SilentlyContinue)) {
     . (Join-Path $PSScriptRoot 'lib\daily-readonly-summary.ps1')
 }
 
@@ -547,6 +550,8 @@ function Invoke-DailyReadonlyOrchestration {
         [ValidateSet('', 'morning', 'social', 'builtin', 'shopping')]
         [string]$Suite = '',
         [string[]]$Tasks = @(),
+        [ValidateSet('per-task', 'single-session')]
+        [string]$SessionMode = 'per-task',
         [string]$Keyword = '',
         [ValidateRange(1, 60)]
         [int]$TimeoutMin = 5,
@@ -590,6 +595,9 @@ function Invoke-DailyReadonlyOrchestration {
     }
 
     $plan = Resolve-DailyReadonlyTaskPlan -RepoRoot $RepoRoot -Suite $Suite -Tasks $Tasks
+    if ($SessionMode -ceq 'single-session') {
+        $null = Test-DailySingleSessionPlanEligible -Items $plan.Items
+    }
     $runStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $startedAtIso = Get-Date -Format 's'
     $batchId = "daily-$runStamp-$($plan.Tag)"
@@ -606,6 +614,7 @@ function Invoke-DailyReadonlyOrchestration {
     $batchOwnedGatewayService = $false
     $gatewayLifecycle = if ($DryRun) { 'dry_run' } elseif (-not $ManageGatewayLifecycle) { 'managed_per_task' } else { 'pending' }
     $lockStream = $null
+    $sessionTotals = $null
 
     # 统计重复键，保证同批自定义任务即使重名也有唯一 slug
     $keyCounts = @{}
@@ -691,7 +700,198 @@ function Invoke-DailyReadonlyOrchestration {
             }
         }
 
-        for ($i = 0; (-not $prewarmFailed) -and ($i -lt $plan.Items.Count); $i++) {
+        if (-not $prewarmFailed -and $SessionMode -ceq 'single-session') {
+            $batchSlug = "m3-daily-batch-$($plan.Tag)-$runStamp"
+            $sessionItems = [Collections.Generic.List[object]]::new()
+            foreach ($item in $plan.Items) {
+                $effectiveTaskFile = $item.FullTaskPath
+                if ($item.SupportsKeyword -and -not [string]::IsNullOrWhiteSpace($Keyword)) {
+                    $effectiveTaskFile = New-DailyParameterizedTaskFile `
+                        -SourcePath $item.FullTaskPath `
+                        -TempDir $checksDir `
+                        -TaskKey $item.Key `
+                        -DefaultKeyword $item.DefaultKeyword `
+                        -Keyword $Keyword
+                    $tempFiles.Add($effectiveTaskFile)
+                }
+                $srcContent = [IO.File]::ReadAllText($effectiveTaskFile, [Text.UTF8Encoding]::new($false, $true))
+                $sessionItems.Add([pscustomobject]@{
+                    Key           = $item.Key
+                    Name          = $item.Name
+                    AppPackage    = $item.AppPackage
+                    OpensUi       = $item.OpensUi
+                    SourceContent = $srcContent
+                })
+            }
+
+            $sessionContent = Build-DailySingleSessionTaskContent `
+                -Tag $plan.Tag `
+                -Items $sessionItems.ToArray() `
+                -ReturnHomeBetweenTasks $ReturnHomeBetweenTasks `
+                -FailFast:([bool]$FailFast)
+            New-Item -ItemType Directory -Force -Path $checksDir | Out-Null
+            $sessionTaskPath = Join-Path $checksDir ("daily-session-{0}-{1}.md" -f [guid]::NewGuid().ToString('N'), $plan.Tag)
+            [IO.File]::WriteAllText($sessionTaskPath, $sessionContent + "`n", [Text.UTF8Encoding]::new($false))
+            $tempFiles.Add($sessionTaskPath)
+
+            $dispatchScriptArgs = @(
+                '-TaskFile', $sessionTaskPath,
+                '-Slug', $batchSlug,
+                '-TimeoutMin', "$TimeoutMin"
+            )
+            if (-not [string]::IsNullOrWhiteSpace($Model)) {
+                $dispatchScriptArgs += @('-Model', $Model)
+            }
+            if ($DryRun) {
+                $dispatchScriptArgs += '-DryRun'
+            }
+
+            $beforeRows = @(if (-not $DryRun) { Read-DailyLedgerRows -Path $resolvedLedger })
+            $beforeCount = $beforeRows.Count
+
+            # 严禁重试：单会话批跑只发起 1 次 dispatch.ps1
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $global:LASTEXITCODE = 0
+            $dispatchLines = @(& $pwshPath -NoProfile -File $resolvedDispatch @dispatchScriptArgs 2>&1 | ForEach-Object { "$_" })
+            $dispatchExit = $LASTEXITCODE
+            $sw.Stop()
+            $dispatchText = ($dispatchLines -join "`n")
+
+            if ($DryRun) {
+                $dryRes = if ($dispatchExit -eq 0) { 'dry-run' } else { 'fail' }
+                $dryFailReason = if ($dispatchExit -eq 0) { '' } else { "dry-run-exit-$dispatchExit" }
+                $dryDur = [int64][Math]::Round($sw.Elapsed.TotalSeconds)
+                $sessionTotals = [pscustomobject]@{
+                    total_dur_s           = $dryDur
+                    total_in_tok          = [int64]0
+                    total_out_tok         = [int64]0
+                    total_cache_read      = [int64]0
+                    total_uncached_in_tok = [int64]0
+                    dispatch_count        = 1
+                }
+                for ($i = 0; $i -lt $plan.Items.Count; $i++) {
+                    $item = $plan.Items[$i]
+                    $results.Add([pscustomobject]@{
+                        Index            = ($i + 1)
+                        Key              = $item.Key
+                        Name             = $item.Name
+                        Slug             = $batchSlug
+                        Result           = $dryRes
+                        FailReason       = $dryFailReason
+                        DurS             = $null
+                        Turns            = $null
+                        InTok            = $null
+                        OutTok           = $null
+                        CacheRead        = $null
+                        TraceFile        = ''
+                        Note             = "single-session batch=$batchSlug"
+                        Observation      = ''
+                        BootstrapInvoked = $false
+                        ReturnedHome     = $false
+                        BootstrapStatus  = ''
+                        ExitCode         = $dispatchExit
+                    })
+                }
+            }
+            else {
+                $matchedRow = $null
+                $ledgerAmbiguityNote = ''
+                [object[]]$afterRows = @(Read-DailyLedgerRows -Path $resolvedLedger)
+                if ($afterRows.Count -gt $beforeCount) {
+                    [object[]]$newRows = @($afterRows[$beforeCount..($afterRows.Count - 1)])
+                    [object[]]$bySlug = @($newRows | Where-Object { (Get-DailyRowProp $_ 'slug') -ceq $batchSlug })
+                    if ($bySlug.Count -eq 1) {
+                        $matchedRow = $bySlug[0]
+                    }
+                    elseif ($bySlug.Count -gt 1) {
+                        $ledgerAmbiguityNote = "ledger_ambiguous(count=$($bySlug.Count))"
+                    }
+                    else {
+                        $ledgerAmbiguityNote = 'ledger_slug_missing'
+                    }
+                }
+                else {
+                    $ledgerAmbiguityNote = 'ledger_row_missing'
+                }
+
+                $sessionResult = ''
+                $sessionFailReason = ''
+                $sessionDurS = [int64][Math]::Round($sw.Elapsed.TotalSeconds)
+                $sessionInTok = [int64]0
+                $sessionOutTok = [int64]0
+                $sessionCacheRead = [int64]0
+                $sessionUncachedIn = [int64]0
+                $sessionTraceFile = ''
+
+                if ($null -ne $matchedRow) {
+                    $sessionResult = Get-DailyRowProp $matchedRow 'result'
+                    $sessionFailReason = Get-DailyRowProp $matchedRow 'fail_reason'
+                    $parsedDur = Try-ParseDailyInt64 (Get-DailyRowProp $matchedRow 'dur_s')
+                    if ($null -ne $parsedDur) { $sessionDurS = $parsedDur }
+                    $parsedIn = Try-ParseDailyInt64 (Get-DailyRowProp $matchedRow 'in_tok')
+                    if ($null -ne $parsedIn -and $parsedIn -ge 0) { $sessionInTok = $parsedIn }
+                    $parsedOut = Try-ParseDailyInt64 (Get-DailyRowProp $matchedRow 'out_tok')
+                    if ($null -ne $parsedOut -and $parsedOut -ge 0) { $sessionOutTok = $parsedOut }
+                    $parsedCache = Try-ParseDailyInt64 (Get-DailyRowProp $matchedRow 'cache_read')
+                    if ($null -ne $parsedCache -and $parsedCache -ge 0) { $sessionCacheRead = $parsedCache }
+                    if ($null -ne $parsedIn -and $parsedIn -ge 0) {
+                        $sessionUncachedIn = [Math]::Max([int64]0, $sessionInTok - $sessionCacheRead)
+                    }
+                    $sessionTraceFile = Get-DailyRowProp $matchedRow 'trace_file'
+                }
+                else {
+                    if ($dispatchText -match '派单结果：([A-Za-z0-9_-]+)') {
+                        $sessionResult = $Matches[1]
+                    }
+                    else {
+                        $sessionResult = if ($dispatchExit -eq 0) { 'success' } else { 'fail' }
+                    }
+                    if ($dispatchText -match '(?m)^fail_reason:\s*([A-Za-z0-9_-]+)') {
+                        $sessionFailReason = $Matches[1]
+                    }
+                }
+
+                $detectedHardStop = Get-DailyShortCircuitReasonFromOutcome `
+                    -Result $sessionResult `
+                    -FailReason $sessionFailReason `
+                    -DispatchText $dispatchText `
+                    -ExitCode $dispatchExit
+                if ([string]::IsNullOrWhiteSpace($sessionFailReason) -and -not [string]::IsNullOrWhiteSpace($detectedHardStop)) {
+                    $sessionFailReason = $detectedHardStop
+                }
+                if (-not [string]::IsNullOrWhiteSpace($detectedHardStop)) {
+                    $shortCircuitReason = "safety-short-circuit:batch($detectedHardStop)"
+                    $shortCircuitFailReason = "short-circuited-by-$detectedHardStop"
+                }
+
+                $sessionTotals = [pscustomobject]@{
+                    total_dur_s           = $sessionDurS
+                    total_in_tok          = $sessionInTok
+                    total_out_tok         = $sessionOutTok
+                    total_cache_read      = $sessionCacheRead
+                    total_uncached_in_tok = $sessionUncachedIn
+                    dispatch_count        = 1
+                }
+
+                $parsedItems = @(Parse-DailySingleSessionItemReports `
+                    -DispatchLines $dispatchLines `
+                    -Items $plan.Items `
+                    -DispatchResult $sessionResult `
+                    -DispatchFailReason $sessionFailReason `
+                    -HardStopReason $detectedHardStop `
+                    -FailFast:([bool]$FailFast) `
+                    -BatchSlug $batchSlug `
+                    -TraceFile $sessionTraceFile)
+                foreach ($pi in $parsedItems) {
+                    if (-not [string]::IsNullOrWhiteSpace($ledgerAmbiguityNote)) {
+                        $pi.Note = "$($pi.Note) | $ledgerAmbiguityNote"
+                    }
+                    $results.Add($pi)
+                }
+            }
+        }
+        elseif (-not $prewarmFailed) {
+        for ($i = 0; $i -lt $plan.Items.Count; $i++) {
             $item = $plan.Items[$i]
             $idx = $i + 1
             $slugSuffix = if ($keyCounts[$item.Key] -gt 1) { "$runStamp-$idx" } else { $runStamp }
@@ -906,6 +1106,7 @@ function Invoke-DailyReadonlyOrchestration {
                 $shortCircuitFailReason = 'fail-fast-skipped'
             }
         }
+        }
     }
     finally {
         if ($batchOwnedGatewayService) {
@@ -969,7 +1170,9 @@ function Invoke-DailyReadonlyOrchestration {
             -ShortCircuitReason $shortCircuitReason `
             -Results $results.ToArray() `
             -BatchId $batchId `
-            -GatewayLifecycle $gatewayLifecycle
+            -GatewayLifecycle $gatewayLifecycle `
+            -SessionMode $SessionMode `
+            -SessionTotals $sessionTotals
         [IO.File]::WriteAllText($summaryPath, $markdown + "`n", [Text.UTF8Encoding]::new($false))
         if ($JsonSummary) {
             $jsonSummaryPath = Join-Path $resolvedSummaryDir $jsonSummaryFileName
@@ -982,7 +1185,9 @@ function Invoke-DailyReadonlyOrchestration {
                 -GatewayLifecycle $gatewayLifecycle `
                 -ShortCircuitReason $shortCircuitReason `
                 -Results $results.ToArray() `
-                -BatchId $batchId
+                -BatchId $batchId `
+                -SessionMode $SessionMode `
+                -SessionTotals $sessionTotals
             $jsonText = $jsonObj | ConvertTo-Json -Depth 6
             [IO.File]::WriteAllText($jsonSummaryPath, $jsonText + "`n", [Text.UTF8Encoding]::new($false))
         }
@@ -994,6 +1199,7 @@ function Invoke-DailyReadonlyOrchestration {
         RunStamp            = $runStamp
         Mode                = $plan.Mode
         Tag                 = $plan.Tag
+        SessionMode         = $SessionMode
         DryRun              = [bool]$DryRun
         GatewayLifecycle    = $gatewayLifecycle
         ShortCircuitReason  = $shortCircuitReason
@@ -1011,6 +1217,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         -RepoRoot $repoRoot `
         -Suite $Suite `
         -Tasks $Tasks `
+        -SessionMode $SessionMode `
         -Keyword $Keyword `
         -TimeoutMin $TimeoutMin `
         -ReturnHomeBetweenTasks $ReturnHomeBetweenTasks `
@@ -1027,7 +1234,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         -JsonSummary:$JsonSummary
 
     $headerTag = if ($run.DryRun) { '日常只读编排（DryRun）' } else { '日常只读编排汇总' }
-    Write-Host ("{0}：mode={1}, tag={2}, total={3}" -f $headerTag, $run.Mode, $run.Tag, $run.Results.Count) -ForegroundColor Cyan
+    Write-Host ("{0}：mode={1}, tag={2}, session_mode={3}, total={4}" -f $headerTag, $run.Mode, $run.Tag, $run.SessionMode, $run.Results.Count) -ForegroundColor Cyan
     $run.Results |
         Select-Object Index, Key, Result, FailReason, DurS, Turns, InTok, OutTok, ReturnedHome |
         Format-Table -AutoSize

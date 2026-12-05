@@ -245,6 +245,59 @@ time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,d
         Assert-True ($realMdOut.Contains('日常只读健康与额度仪表盘', [StringComparison]::Ordinal)) '真实 ledger Markdown 缺少标题'
     }
 
+    Test-Case 'supports_mixed_legacy_and_single_session_batches_with_failure_buckets' {
+        $mixTraces = Join-Path $scratch 'traces-mixed'
+        New-Item -ItemType Directory -Path $mixTraces -Force | Out-Null
+        $mixLedger = Join-Path $scratch 'ledger-mixed.csv'
+        @"
+time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,dur_s,result,session_id,trace_file,note,fail_reason
+2026-12-05T09:00:00,m3-daily-batch-morning-20261205,1,codex,,4,68000,380,48000,0,,31,success,,,,
+2026-12-05T09:05:00,stage6b3a-notif-neg-20261205,1,codex,,1,12000,80,6000,0,,14,fail,,,,perm-missing
+"@ | Set-Content -LiteralPath $mixLedger -Encoding utf8
+
+        # 旧版批次 JSON（无 session_mode / dispatch_count / total_uncached_in_tok）
+        New-BatchJsonFixture -Dir $mixTraces -Stamp '20261205-080000' -Tag 'legacy' -StartedAt '2026-12-05T08:00:00' -Ok $true -Planned 2 -Executed 2 -Success 2 -InTok 50000 -OutTok 250
+        # 新版 single-session 批次 JSON
+        $ssBatch = [pscustomobject]@{
+            schema_version       = 1
+            batch_id             = 'daily-20261205-090000-morning'
+            run_stamp            = '20261205-090000'
+            started_at           = '2026-12-05T09:00:00'
+            mode                 = 'suite:morning'
+            tag                  = 'morning'
+            session_mode         = 'single-session'
+            ok                   = $true
+            gateway_lifecycle    = 'cold_started_and_stopped'
+            short_circuit_reason = ''
+            totals               = [pscustomobject]@{
+                planned               = 4
+                executed              = 4
+                dispatch_count        = 1
+                success               = 4
+                fail                  = 0
+                paused                = 0
+                skipped               = 0
+                not_executed          = 0
+                total_dur_s           = 31
+                total_in_tok          = 68000
+                total_cache_read      = 48000
+                total_uncached_in_tok = 20000
+                total_out_tok         = 380
+            }
+            items                = @()
+        }
+        [IO.File]::WriteAllText((Join-Path $mixTraces 'daily-20261205-090000-morning.json'), ($ssBatch | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+
+        $dash = Get-DailyDashboardData -Days 7 -Brain 'codex' -LedgerPath $mixLedger -TracesDir $mixTraces -ReferenceDate $refDate
+        Assert-True ($dash.batches.total_batches -eq 2 -and $dash.batches.total_dispatch_count -eq 3 -and $dash.batches.total_uncached_in_tok -eq 20000) '混存批次 dispatch_count 或 uncached_in_tok 汇总不符'
+        Assert-True ($dash.batches.recent_batches[0].session_mode -ceq 'single-session' -and $dash.batches.recent_batches[1].session_mode -ceq 'per-task') '新旧批次 session_mode 兼容不符'
+        Assert-True ($dash.attempts.policy_refusal -eq 1 -and $dash.attempts.runtime_failure -eq 0 -and $dash.attempts.unknown_interrupted -eq 0) 'attempts 失败分层不符'
+        Assert-True ($dash.attempts.total_uncached_in_tok -eq 26000 -and $dash.attempts.operational_success_rate_pct -eq 100.0) 'attempts 未缓存 token 或排除策略拒绝成功率不符'
+
+        $md = Format-DailyDashboardMarkdown -Dashboard $dash
+        Assert-True ($md.Contains('排除策略拒绝运行成功率', [StringComparison]::Ordinal) -and $md.Contains('total_uncached_in=26000', [StringComparison]::Ordinal)) 'Markdown 仪表盘缺少分层指标'
+    }
+
     Write-Host "report daily dashboard offline: $passed passed, 0 failed"
 }
 finally {
