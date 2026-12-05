@@ -14,14 +14,12 @@
 
 ## 当前实测基线（PA2553 / Android 16）
 
-- **单任务效率**：小红书 5 笔记 `34s / 119k in_tok`（基线 `73s / 322k`）；淘宝全部订单 `25s / 53k`（基线 `90s / 279k`）；淘宝搜商品 `30s / 62k`（`47s` 含滚屏）；B 站推荐流 v2 `23s / 37k`；抖音推荐流 `21–40s / 53k`；通知只读摘要 `16s`；微信横屏备稿与发送 `36–48s`；M0-4 微信截图分享发图 `59s / 263k`。详见 [cost.md](docs/knowledge/brain/cost.md)。
-- **日常编排基线**：`-Suite morning` 4 项在 `per-task` 下 `76–84s / 195k–210k in_tok`；阶段 9A `-SessionMode single-session` 实测降至 **`46s`（`-45.2%`）/ `163k in_tok`（`-22.5%`）/ `25k` 未缓存 token（`-70.0%`）**；`-Suite search` 3 项（`降噪耳机`）实测 **`141s`（3/3 `success`）**，累计批次 `4/4` 成功（100%）。
+- **单任务效率**：小红书 5 笔记 `34s / 119k in_tok`（基线 `73s / 322k`）；淘宝全部订单 `25s / 53k`（基线 `90s / 279k`）；淘宝搜商品 `30s / 62k`（`47s` 含滚屏）；B 站推荐流 v2 `23s / 37k`；B 站搜视频 `47s / 134k`；抖音推荐流 `21–40s / 53k`；通知只读摘要 `16s`；微信横屏备稿与发送 `36–48s`；微信受控发文本 `109s / 274k`；M0-4 微信截图分享发图 `59s / 263k`。详见 [cost.md](docs/knowledge/brain/cost.md)。
+- **日常编排基线**：`-Suite morning` 4 项在 `per-task` 下 `76–84s / 195k–210k in_tok`；阶段 9A `-SessionMode single-session` 实测降至 **`46s`（`-45.2%`）/ `163k in_tok`（`-22.5%`）/ `25k` 未缓存 token（`-70.0%`）**；`-Suite search` 3 项（`降噪耳机`）实测 **`141s`（3/3 `success`）**，近 7 天日常批跑 `10/10` 批次成功（100%，`18/18` 编排条目完成）。
 
 ## 卡在哪与已知边界
 
-- **结构性瓶颈（阶段 9 已收口）**：
-  1. 阶段 9A `morning` 单会话降本（`-75%` 派单 / `-45.2%` 耗时 / `-70.0%` 未缓存）、阶段 9B（`taobao_search_prepare` + `taobao://s.taobao.com` + `bili_search_prepare` 转正至 **21/22 枚宏**，及 `run-wechat-controlled.ps1` 现场 `ConfirmOverlay` `confirmed_and_verified`）与阶段 9C（USB 与无线 ADB 4/4 真机验收）均已闭环；
-  2. 当前按需尾项仅余无线调试深度休眠重连长时观测，及原定阶段 10 按需能力。
+- **阶段 9 收口态（无阻断瓶颈）**：阶段 9A（单会话降本）、9B（淘宝/B 站搜索宏与 `taobao://s.taobao.com` 转正至 **21/22 枚宏**，及微信受控 `send-text` 现场 `ConfirmOverlay` `confirmed_and_verified`）与 9C（USB 与无线 ADB 4/4 真机验收）均已通过 [PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99) 合入 `main`；当前仅余无线调试深度休眠长时重连观测与阶段 10 按需能力。
 - **ROM 与页面边界（已归因，非阻断）**：
   - `com.android.settings` 前台会触发 `com.vivo.safecenter` 撤销无障碍，状态与通知只读一律走 L1/L3 API-first（[vivo 记录](docs/knowledge/android/vivo-originos.md)）；
   - `com.android.filemanager` 留置前台再切独立 App 会触发 `window_id_mismatch`，切离须返回桌面或冷启（[系统内置App.md](docs/knowledge/apps/系统内置App.md)）；

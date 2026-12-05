@@ -3,22 +3,11 @@
 > 当前状态见 [STATUS](../STATUS.md)。本文只放待办和仍有效的决定；过程记录不进本文。
 > 2026-11-15 精简前的全文用 `git show e1bae37:docs/backlog.md` 查看。
 
-## 1. 下一轮任务安排（阶段 9+）
+## 1. 下一轮任务安排（阶段 10，按需远期）
 
-### 阶段 9A（P0，PA2553 A/B 实测闭环）：单会话批跑降本、观测口径分层与文档瘦身
-- **单会话批跑（`scripts/run-daily-readonly.ps1` / `scripts/lib/daily-readonly-summary.ps1`）**：新增 `-SessionMode per-task|single-session`（默认 `per-task` 保向后兼容）；PA2553 `-Suite morning -SessionMode single-session` 实测（`daily-20261205-220634-morning`）4/4 `success`：**`dispatch` 4→1（`-75.0%`）、耗时 `84s→46s`（`-45.2%`）、`in_tok` `209,997→162,786`（`-22.5%`）、未缓存 token `84,301→25,314`（`-70.0%`）**，已校准写入 [cost.md](knowledge/brain/cost.md) 与 [阶段 9A/9B 验收](runs/2026-12-05-PA2553-阶段9A与9B真机验收.md)。
-- **观测口径升级（`scripts/report-ledger.ps1` / `scripts/report-daily-dashboard.ps1`）**：补齐 `total_cache_read`、`total_uncached_in_tok` / `avg_uncached_in_tok`、`macro:batch` 子类、失败三分层（`policy_refusal` / `runtime_failure` / `unknown_interrupted`）与排除策略拒绝运行成功率（`operational_success_rate_pct`），并双向兼容历史 `daily-*.json`（**已实测闭环**）。
-- **文档瘦身与债务清理**：完成 [STATUS.md](../STATUS.md)（`<15 KB`）与本文重复条目清理及历史折叠。
+> 阶段 9A / 9B / 9C 全部真机实测与交付项已通过 [PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99) 合入 `main`（详见第 2 节索引）；以下为按需远期规划，防过度建设。
 
-### 阶段 9B（P1，PA2553 真机闭环，已合并至收尾）：做深 2 条高频真实任务
-- **方向 1（参数化检索宏与跨平台汇总）**：PA2553 实测 `taobao-search`（47s 含滚屏）与 `-Suite search -Keyword "降噪耳机"`（3/3 `success`，`141s`，其中 `taobao-search` 30s 单次宏直出），**`taobao_search_prepare` 与 `taobao://s.taobao.com` 已于 2026-12-05 转正**；`bili_search_prepare` 定点修正为 `Search Icon` 选择器并重装 APK（`6dfd616f...`）后，2026-12-06 PA2553 复测 `m3-daily-bili-search-20261206-010619`（`东京三日游`）**`47s / 133,807 in_tok` 15 步直出 `data.status="completed"`**，正式转正 `verified: "2026-12-06"`（全仓 22 枚宏中 **21 枚**已转正，仅 `jd_readonly_prepare` 保持 `""`）。
-- **方向 2（微信受控快捷工作流）**：已离线封装独立于只读编排器的 `scripts/run-wechat-controlled.ps1`（及库 `scripts/lib/wechat-controlled-workflow.ps1`）与两份模板（`wechat-send-text.tmpl.md` / `wechat-send-screenshot.tmpl.md`），经 2026-12-06 首轮实测定位并在 `OcrEngine.isSameRegionRect` 修复双跑包含框去重后，同日重装复测 `wc-send-text-landscape-20261206-010739-30dbd2af1ea6` **一次全链闭环（`109s`，`outcome_class=confirmed_and_verified`，`ui_find("发送")` 仅命中唯一 `ref`、`a-000028` 经现场 `ConfirmOverlay`「允许」投递并核对、`R1 == R2` 基线完整还原、零明文泄漏）**。
-
-### 阶段 9C（P2，PA2553 USB + 无线 ADB 真机验收闭环）：全链路显式 `-Serial` 与单机无线 ADB 去线缆
-- 已贯穿 `dispatch-profile.ps1` / `dispatch-brain.ps1` / `dispatch-forensics.ps1` / `dispatch.ps1` / `bootstrap-gateway.ps1` / `run-daily-readonly.ps1` / `run-wechat-controlled.ps1` 的 `-Serial` 与独立 `-LocalPort`（多机未指定 fail-fast、`ro.serialno` 逻辑身份脱敏与校验、`McpServer` 维持仅绑 `127.0.0.1`），并落地 [PA2553 无线 ADB 接入 runbook](runbooks/PA2553无线ADB接入.md)；完成 USB `-LocalPort 18848`（`29s`）与无线 ADB 四项核心真机验收（无线连接与 USB 共存、`multiple_devices` 多机 fail-fast、无线 `-LocalPort 18848` `20s success` 零 IP 泄漏、断连 `device_unavailable` fail-closed）；无线休眠长时重连维持按需后续观测（[12-06 验收记录](runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md)）。
-
-### 阶段 10（按需远期，防过度建设）
-- 仅在 9A–9C 稳定并出现明确日常刚需时再按需排期：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace → 离线宏草案脚本（仅出 `verified: ""` 草案经人审转正，不录批准动作）、Tailscale 跨网只读接入评估。
+- **阶段 10（按需远期）**：仅在出现明确日常刚需时再排期：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace → 离线宏草案脚本（仅出 `verified: ""` 草案经人审转正，不录批准动作）、Tailscale 跨网只读接入评估。
 
 ---
 
@@ -41,6 +30,7 @@
 - M1b 下架占位工具：`notification_reply`（须先做 S5 RemoteInput 核定）、`ui_diff`、Shizuku 强停（`app_stop`）仍维持从 `tools/list` 下架未注册，按需实施与必验失败路径见 [能力现状](knowledge/android/m1b-capabilities.md)。
 - 其余 4 个已摸底未注册内置 App（相机/电子邮件/联系人/应用商店）与未装社交 App（知乎/微博；快手明确排除）；`jd_readonly_prepare` 登录态补验与 B 站/抖音低频弹窗自然复现补验。
 - 横屏「左窗 → 冷 `ChattingUI` → 聚焦右窗」单笔连跑可选补验，以及标准竖屏 P0（`Allow`/`Stale`/`Deny`，[标准入口](runbooks/P0-safety-hard-gate-smoke.md#2-标准入口)）。
+- PA2553 无线调试深度休眠后的长时重连稳定性观测（[无线 ADB runbook](runbooks/PA2553无线ADB接入.md)）。
 
 ## 4. 有效决定
 
