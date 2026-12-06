@@ -31,6 +31,7 @@ function Assert-SkillPackSync($AppsJson, $DeeplinksJson, $SafetyJson, [string]$D
     Assert-True ($prefixes.Count -eq @($prefixes | Sort-Object -Unique).Count) 'deeplinks.json 存在重复 prefix。'
     $blocked = @($SafetyJson.blocked_app_prefixes)
     $regPkgs = @($AppsJson.aliases.PSObject.Properties | ForEach-Object { [string]$_.Value })
+    Assert-True ($regPkgs.Count -eq @($regPkgs | Sort-Object -Unique).Count) 'apps.json aliases 存在重复包名映射。'
     $byPrefix = @{}
     foreach ($e in $entries) {
         $pkg = [string]$e.expect_package
@@ -59,14 +60,39 @@ function Assert-SkillPackSync($AppsJson, $DeeplinksJson, $SafetyJson, [string]$D
 
     $ns = [Xml.XmlNamespaceManager]::new($ManifestXml.NameTable); $ns.AddNamespace('android', 'http://schemas.android.com/apk/res/android')
     Assert-True ('android.permission.QUERY_ALL_PACKAGES' -notin @($ManifestXml.SelectNodes('//uses-permission/@android:name', $ns) | ForEach-Object Value)) '不得包含 QUERY_ALL_PACKAGES。'
-    $queried = @($ManifestXml.SelectNodes('//queries/package/@android:name', $ns) | ForEach-Object Value | Sort-Object -Unique)
+    $queriedRaw = @($ManifestXml.SelectNodes('//queries/package/@android:name', $ns) | ForEach-Object Value)
+    $queried = @($queriedRaw | Sort-Object -Unique)
+    Assert-True ($queriedRaw.Count -eq $queried.Count) 'AndroidManifest.xml <queries> 存在重复包声明。'
     Assert-True (($queried -join ',') -ceq ((@($regPkgs | Sort-Object -Unique)) -join ',')) 'AndroidManifest.xml <queries> 不一致。'
 
     $gKeys = @($AppsJson.app_guides.PSObject.Properties | ForEach-Object Name)
-    foreach ($req in @('com.xingin.xhs','com.jingdong.app.mall','com.taobao.taobao','com.android.settings','com.vivo.gallery','tv.danmaku.bili','com.android.BBKClock','com.bbk.calendar','com.android.notes','com.android.filemanager','com.android.bbkcalculator','com.vivo.weather','com.android.bbksoundrecorder','com.vivo.browser','com.android.bbkmusic','com.ss.android.ugc.aweme')) {
+    $requiredGuides = @(
+        'com.xingin.xhs','com.jingdong.app.mall','com.taobao.taobao','com.android.settings','com.vivo.gallery',
+        'tv.danmaku.bili','com.android.BBKClock','com.bbk.calendar','com.android.notes','com.android.filemanager',
+        'com.android.bbkcalculator','com.vivo.weather','com.android.bbksoundrecorder','com.vivo.browser',
+        'com.android.bbkmusic','com.ss.android.ugc.aweme',
+        'com.youku.phone','com.netease.cloudmusic','air.tv.douyu.android','com.google.android.youtube',
+        'com.dragon.read','com.chaozh.iReader','com.phoenix.read','com.android.chrome','com.quark.browser',
+        'com.google.android.googlequicksearchbox','com.autonavi.minimap','com.google.android.apps.maps',
+        'com.vivo.translator','com.reddit.frontpage','com.github.android','com.bbk.appstore',
+        'com.android.vending','com.twitter.android','com.ss.android.ugc.trill',
+        'com.midea.ai.appliances','com.vivo.vhome'
+    )
+    foreach ($req in $requiredGuides) {
         Assert-True ($req -in $gKeys) "app_guides 缺少 $req。"
     }
-    foreach ($gk in $gKeys) { Assert-True ($gk -in $regPkgs) "app_guides 键 $gk 未注册。" }
+    foreach ($gk in $gKeys) {
+        Assert-True ($gk -in $regPkgs) "app_guides 键 $gk 未注册。"
+        $gv = $AppsJson.app_guides.PSObject.Properties[$gk].Value
+        $verProp = $gv.PSObject.Properties['verified']
+        $verVal = if ($null -ne $verProp -and $null -ne $verProp.Value) { [string]$verProp.Value } else { '' }
+        Assert-True ($verVal -ceq '' -or $verVal -match '^\d{4}-\d{2}-\d{2}$') "app_guides[$gk] verified 非法：$verVal"
+    }
+    foreach ($blkPkg in @('com.google.android.apps.authenticator2','com.v2ray.ang','com.netease.uuremote','com.vivo.remotecontrol','com.valvesoftware.android.steam.community')) {
+        Assert-True ($blkPkg -in $blocked) "safety.json blocked_app_prefixes 缺少高危禁区：$blkPkg"
+        Assert-True ($blkPkg -notin $regPkgs -and $blkPkg -notin $gKeys) "高危禁区不得写入 aliases/app_guides：$blkPkg"
+        Assert-True ($blkPkg -notin $queried) "高危禁区不得写入 <queries>：$blkPkg"
+    }
 
     $slaProp = $AppsJson.PSObject.Properties['share_landing_activities']
     Assert-True ($null -ne $slaProp -and $null -ne $slaProp.Value -and $slaProp.Value -isnot [Array] -and ($slaProp.Value -is [Management.Automation.PSCustomObject] -or $slaProp.Value -is [Collections.IDictionary])) 'share_landing_activities 必须是对象。'
@@ -89,6 +115,7 @@ function Assert-MacroAssetsSync($AppsJson, $SafetyJson, [string]$MacroDir) {
     Assert-True ($files.Count -ge 1) 'macros/index.json files 为空。'
     $blocked = @($SafetyJson.blocked_app_prefixes)
     $regPkgs = @($AppsJson.aliases.PSObject.Properties | ForEach-Object { [string]$_.Value })
+    Assert-True ($regPkgs.Count -eq @($regPkgs | Sort-Object -Unique).Count) 'apps.json aliases 存在重复包名映射。'
     $allowedTools = @('foreground_app','system_get_state','skillpack_lookup','notifications_list','app_launch','open_uri','wait_for','ui_snapshot','ui_find','ui_action','type_text','press_key')
     $seenIds = @{}
     foreach ($fn in $files) {

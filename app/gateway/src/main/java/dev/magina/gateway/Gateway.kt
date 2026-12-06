@@ -37,7 +37,7 @@ object Gateway {
         if (::appContext.isInitialized) return
         appContext = context.applicationContext
         skills = SkillPack(appContext)
-        macros = MacroCatalog(appContext, skills::isBlockedApp)
+        macros = MacroCatalog(appContext, skills::isBlockedApp, skills.appAliases)
         audit = Audit(appContext)
         testControl = TestControlProvider.create(appContext)
     }

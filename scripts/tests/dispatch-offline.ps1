@@ -1337,6 +1337,64 @@ Write-Output "ok:$Mode"
             $sr9 = Get-Content -LiteralPath $sf9.FullName -Raw; Assert-NotMatches $sr9 '192\.168\.1\.50'
             $so9 = $sr9 | ConvertFrom-Json
             Assert-True ($so9.port -eq $iPort -and $so9.transport_type -ceq 'wireless' -and $so9.hardware_serial -ceq 'PA2553-HW-WIFI' -and $so9.adb_forward.port_mapped -and ($so9.adb_forward.port_mappings -join "`n").Contains('<wireless-endpoint>')) '无线快照字段异常'
+
+            # 参数化平板 App 入口（-App / -Goal / -AppMode）DryRun 与 fail-closed 负测
+            $spDest = Join-Path $RepoRoot 'app\gateway\src\main\assets\skillpack'
+            New-Item -ItemType Directory -Path $spDest -Force | Out-Null
+            foreach ($sf in @('apps.json', 'safety.json')) {
+                Copy-Item -LiteralPath (Join-Path $SourceRepoRoot "app\gateway\src\main\assets\skillpack\$sf") -Destination (Join-Path $spDest $sf) -Force
+            }
+            $ra1 = Invoke-Dispatch @('-App','网易云音乐','-Goal','搜索晴天','-DryRun')
+            Assert-ExitCode $ra1 0
+            Assert-Contains $ra1.Text 'slug=app-cloudmusic-readonly'
+            Assert-Contains $ra1.Text 'app_readonly_prepare'
+            Assert-Contains $ra1.Text 'com.netease.cloudmusic'
+            Assert-Contains $ra1.Text '搜索晴天'
+            Assert-NoExternalTools $ra1
+
+            $ra2 = Invoke-Dispatch @('-App','com.youku.phone','-Goal','搜索纪录片','-AppMode','controlled','-DryRun')
+            Assert-ExitCode $ra2 0
+            Assert-Contains $ra2.Text 'slug=app-phone-controlled'
+            Assert-Contains $ra2.Text 'app_readonly_prepare'
+            Assert-Contains $ra2.Text 'ConfirmOverlay'
+            Assert-NoExternalTools $ra2
+
+            # 大小写混合 -AppMode 不得旁路 readonly / Settings 拦截
+            $raMixed = Invoke-Dispatch @('-App','网易云音乐','-Goal','搜索晴天','-AppMode','ReadOnly','-DryRun')
+            Assert-ExitCode $raMixed 0
+            Assert-Contains $raMixed.Text 'slug=app-cloudmusic-readonly'
+            Assert-Contains $raMixed.Text '会话模式约束（readonly'
+            Assert-NotMatches $raMixed.Text '会话模式约束（controlled'
+            Assert-NoExternalTools $raMixed
+
+            foreach ($badAppArgs in @(
+                @('-App','支付宝','-Goal','打开','-DryRun'),
+                @('-App','com.google.android.apps.authenticator2','-Goal','打开','-DryRun'),
+                @('-App','com.v2ray.ang','-Goal','打开','-DryRun'),
+                @('-App','com.tencent.mobileqq','-Goal','打开','-DryRun'),
+                @('-App','设置','-Goal','切状态','-AppMode','controlled','-DryRun'),
+                @('-App','com.android.settings','-Goal','切状态','-AppMode','Controlled','-DryRun'),
+                @('-App','网易云音乐','-Goal','搜索','-Task','冲突','-DryRun'),
+                @('-App','网易云音乐','-DryRun')
+            )) {
+                $rBad = Invoke-Dispatch $badAppArgs
+                Assert-True ($rBad.ExitCode -ne 0) "预期失败：$($badAppArgs -join ' ')"
+                Assert-NoExternalTools $rBad
+            }
+
+            # 缺失 app_guides 容器时 StrictMode 下仍能走默认兜底而不抛属性缺失
+            $appsNoGuides = Join-Path $spDest 'apps.json'
+            $appsBak = Get-Content -LiteralPath $appsNoGuides -Raw -Encoding utf8
+            try {
+                $parsedApps = $appsBak | ConvertFrom-Json
+                [void]$parsedApps.PSObject.Properties.Remove('app_guides')
+                [IO.File]::WriteAllText($appsNoGuides, ($parsedApps | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+                $raNoGuide = Invoke-Dispatch @('-App','网易云音乐','-Goal','搜索晴天','-DryRun')
+                Assert-ExitCode $raNoGuide 0
+                Assert-Contains $raNoGuide.Text '仅限公开非私人内容与目标应用边界内操作'
+            } finally {
+                [IO.File]::WriteAllText($appsNoGuides, $appsBak, [Text.UTF8Encoding]::new($false))
+            }
         } finally {
             [IO.File]::WriteAllText($fixtureProfileHelper, $profBak, [Text.UTF8Encoding]::new($false))
             if ($null -ne $indepStub) { $indepStub.Dispose() }

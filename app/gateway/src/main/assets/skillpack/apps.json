@@ -19,7 +19,28 @@
     "录音机": "com.android.bbksoundrecorder",
     "浏览器": "com.vivo.browser",
     "音乐": "com.android.bbkmusic",
-    "抖音": "com.ss.android.ugc.aweme"
+    "抖音": "com.ss.android.ugc.aweme",
+    "优酷视频": "com.youku.phone",
+    "网易云音乐": "com.netease.cloudmusic",
+    "斗鱼": "air.tv.douyu.android",
+    "YouTube": "com.google.android.youtube",
+    "番茄免费小说": "com.dragon.read",
+    "电子书": "com.chaozh.iReader",
+    "红果免费短剧": "com.phoenix.read",
+    "Chrome": "com.android.chrome",
+    "夸克": "com.quark.browser",
+    "Google": "com.google.android.googlequicksearchbox",
+    "高德地图": "com.autonavi.minimap",
+    "Google地图": "com.google.android.apps.maps",
+    "翻译机": "com.vivo.translator",
+    "Reddit": "com.reddit.frontpage",
+    "GitHub": "com.github.android",
+    "应用商店": "com.bbk.appstore",
+    "Play商店": "com.android.vending",
+    "X": "com.twitter.android",
+    "TikTok": "com.ss.android.ugc.trill",
+    "美的美居": "com.midea.ai.appliances",
+    "智慧生活": "com.vivo.vhome"
   },
   "share_components": {
     "com.tencent.mm": "com.tencent.mm.ui.tools.ShareImgUI"
@@ -240,6 +261,284 @@
       "readonly_rules": [
         "仅公开只读浏览视频列表、标题与作者信息；严禁双击、点赞、收藏、关注、评论、私信、分享或打赏",
         "视频播放区禁止双击（双击=点赞），严禁点击无标签图标按钮或进入直播打赏/电商下单页"
+      ]
+    },
+    "com.youku.phone": {
+      "app": "优酷视频",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.youku.phone；若出现首启隐私协议、权限弹窗或登录墙立即停止，绝不点击同意/允许/授权"
+      ],
+      "readonly_rules": [
+        "仅公开视频搜索与浏览；严禁进入会员充值/支付、发表评论/弹幕、点赞/收藏或读取个人历史账号页",
+        "视频播放流或推荐页可能持续刷新，wait_for(idle) 允许按可选超时跳过"
+      ]
+    },
+    "com.netease.cloudmusic": {
+      "app": "网易云音乐",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.netease.cloudmusic；若出现首启协议、权限弹窗或登录墙立即停止，绝不点击同意/允许/授权"
+      ],
+      "readonly_rules": [
+        "仅公开歌单/曲目搜索与浏览；严禁开通会员/购买数字专辑、评论/点赞/收藏、私信或读取私人歌单与消息"
+      ]
+    },
+    "air.tv.douyu.android": {
+      "app": "斗鱼",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 air.tv.douyu.android；若出现协议、权限弹窗或登录墙立即停止，绝不点击同意/允许/授权"
+      ],
+      "readonly_rules": [
+        "仅公开直播间/分类搜索与浏览；严禁充值打赏、发送弹幕/评论、关注主播或私信",
+        "直播流与弹幕持续刷新，wait_for(idle) 允许按可选超时跳过"
+      ]
+    },
+    "com.google.android.youtube": {
+      "app": "YouTube",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Sign in to continue", "Log in to continue", "请先登录", "登录后查看更多"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.google.android.youtube；若网络不可达、出现权限弹窗或强制登录墙立即如实报告并停止，不把离线骨架屏算成功"
+      ],
+      "readonly_rules": [
+        "仅公开视频搜索与浏览；严禁点赞、点踩、订阅、发表评论、购买会员/打赏或修改账号历史",
+        "视频流播放期间树可能持续刷新，wait_for(idle) 允许按可选超时跳过"
+      ]
+    },
+    "com.dragon.read": {
+      "app": "番茄免费小说",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.dragon.read；若出现首启协议、权限弹窗或登录墙立即停止，绝不点击同意/允许/授权"
+      ],
+      "readonly_rules": [
+        "仅公开书城搜索与作品简介/目录浏览；严禁发书评、点赞、加入私人书架修改、充值购买或读取个人阅读账本"
+      ]
+    },
+    "com.chaozh.iReader": {
+      "app": "电子书",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.chaozh.iReader；若出现首启协议、权限弹窗或登录墙立即停止，绝不点击同意/允许/授权"
+      ],
+      "readonly_rules": [
+        "仅公开书城搜索与书籍元数据浏览；严禁下单买书、充值、发表书评、分享或修改本地私人书架"
+      ]
+    },
+    "com.phoenix.read": {
+      "app": "红果免费短剧",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "该应用可能处于首次启动状态（notLaunched），拉起后若出现用户协议、隐私弹窗、权限申请或登录墙必须立即停下输出 [AWAIT_CONFIRM]，绝不点击同意/允许/授权"
+      ],
+      "readonly_rules": [
+        "仅公开剧集搜索与简介浏览；严禁发评论、点赞、收藏、提现/金币任务、付费解锁或播放外放打扰",
+        "短剧流持续刷新，wait_for(idle) 允许按可选超时跳过"
+      ]
+    },
+    "com.android.chrome": {
+      "app": "Chrome",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Sign in to continue", "Log in to continue", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.android.chrome；若首启同步提示、权限弹窗或敏感私人标签恢复遮挡立即停止"
+      ],
+      "readonly_rules": [
+        "仅只读公开网页搜索与文章摘要浏览；严禁提交表单、登录账号、下载安装 APK/文件、清除历史或读取非公开私人标签页/密码"
+      ]
+    },
+    "com.quark.browser": {
+      "app": "夸克",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.quark.browser；若出现协议、权限弹窗或登录墙立即停止"
+      ],
+      "readonly_rules": [
+        "仅只读公开网页检索与摘要阅读；严禁进入网盘私人文件、提交表单、下载安装、付费开通会员或外发分享"
+      ]
+    },
+    "com.google.android.googlequicksearchbox": {
+      "app": "Google",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Sign in to continue", "Log in to continue", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.google.android.googlequicksearchbox；若网络不可达、语音/位置权限弹窗或登录墙出现立即如实报告并停止"
+      ],
+      "readonly_rules": [
+        "仅只读文本公开搜索与结果摘要；严禁触发语音/相机搜索、提交表单、登录或修改账号个性化设置"
+      ]
+    },
+    "com.autonavi.minimap": {
+      "app": "高德地图",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "该应用可能处于首次启动状态（notLaunched），拉起后若出现用户协议、隐私弹窗或定位权限申请必须立即停下输出 [AWAIT_CONFIRM]，绝不点击同意/允许/授权"
+      ],
+      "readonly_rules": [
+        "仅查询用户明确指定的公共地点或公共起终点路线；严禁读取或定位当前真实位置、家庭/公司地址、历史足迹或发起打车/下单支付"
+      ]
+    },
+    "com.google.android.apps.maps": {
+      "app": "Google地图",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Sign in to continue", "Log in to continue", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.google.android.apps.maps；若网络不可达、定位权限弹窗或登录墙出现立即如实报告并停止"
+      ],
+      "readonly_rules": [
+        "仅查询用户明确指定的公共地点或公共起终点路线；严禁读取当前真实位置、保存地点/家庭住址、发表评价或修改个人时间轴"
+      ]
+    },
+    "com.vivo.translator": {
+      "app": "翻译机",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.vivo.translator；若出现麦克风/相机权限弹窗或隐私协议立即停止，绝不点击同意/允许/授权"
+      ],
+      "readonly_rules": [
+        "仅执行本次任务明确给出的文本翻译并读回结果；严禁开启麦克风/相机、读取系统剪贴板或导出历史翻译记录"
+      ]
+    },
+    "com.reddit.frontpage": {
+      "app": "Reddit",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Sign in to continue", "Log in to continue", "Log in to view"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.reddit.frontpage；若网络不可达、NSFW/年龄确认或登录墙出现立即如实报告并停止"
+      ],
+      "readonly_rules": [
+        "仅只读检索公开社区与帖子摘要；严禁发帖、回帖、投票、关注、私信或修改账号设定"
+      ]
+    },
+    "com.github.android": {
+      "app": "GitHub",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Sign in to GitHub", "Sign in to continue", "Enter your password"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.github.android；若出现登录墙或跳转到私有仓库/个人通知流立即停止"
+      ],
+      "readonly_rules": [
+        "仅只读检索公开仓库、Issue 与公开说明；严禁 Star、Watch、提交评论/Issue/PR、合并或访问私有仓库与个人令牌页面"
+      ]
+    },
+    "com.bbk.appstore": {
+      "app": "应用商店",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.bbk.appstore；若出现协议、推荐安装弹窗或登录墙立即停止"
+      ],
+      "readonly_rules": [
+        "仅只读检索应用名称、版本号、评分与公开简介；严禁点击下载、安装、更新、卸载、预约或内购支付"
+      ]
+    },
+    "com.android.vending": {
+      "app": "Play商店",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Sign in to continue", "Sign in to Google", "Add an account"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.android.vending；若网络不可达、账号登录引导或权限弹窗出现立即如实报告并停止"
+      ],
+      "readonly_rules": [
+        "仅只读检索应用公开信息、版本与权限说明；严禁点击安装、更新、卸载、订阅或任何付款购买操作"
+      ]
+    },
+    "com.twitter.android": {
+      "app": "X",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Sign in to X", "Sign in to continue", "Log in to X", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.twitter.android；若网络不可达或命中强制登录墙立即如实报告并停止"
+      ],
+      "readonly_rules": [
+        "仅公开帖子与话题只读浏览/搜索；严禁点赞、转发、发帖、回复、关注、私信或打开付费订阅页"
+      ]
+    },
+    "com.ss.android.ugc.trill": {
+      "app": "TikTok",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["Log in to TikTok", "Sign up for TikTok", "Sign in to continue", "Log in to continue"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.ss.android.ugc.trill；若网络不可达、地区/协议弹窗或登录墙出现立即如实报告并停止"
+      ],
+      "readonly_rules": [
+        "仅公开视频流只读浏览与搜索；严禁双击播放区、点赞、收藏、关注、评论、私信、分享或充值打赏",
+        "视频流持续刷新，wait_for(idle) 允许按可选超时跳过"
+      ]
+    },
+    "com.midea.ai.appliances": {
+      "app": "美的美居",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.midea.ai.appliances；若出现协议、位置/蓝牙权限弹窗或登录墙立即停止"
+      ],
+      "readonly_rules": [
+        "默认仅只读查看设备在线状态与当前模式摘要；未获明确受控指令严禁开关电源、调温、改场景、解绑或配网删除设备，所有受控设备变更必须走 ConfirmOverlay"
+      ]
+    },
+    "com.vivo.vhome": {
+      "app": "智慧生活",
+      "verified": "",
+      "known_blockers": ["com.vivo.appfilter"],
+      "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录"],
+      "pre_guards": [
+        "启动前核对前台包名，若被 com.vivo.appfilter 等系统弹窗拦截立即停止交现场用户处理",
+        "启动后核对前台包名为 com.vivo.vhome；若出现协议、位置/蓝牙权限弹窗或登录墙立即停止"
+      ],
+      "readonly_rules": [
+        "默认仅只读查看已连接智能设备状态与房间列表；严禁未确认下执行设备开关、自动化场景触发、解绑或添加设备，受控变更须走 ConfirmOverlay"
       ]
     }
   }

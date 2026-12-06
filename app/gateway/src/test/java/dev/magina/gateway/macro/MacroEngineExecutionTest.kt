@@ -518,4 +518,154 @@ class MacroEngineExecutionTest {
         }
         assertEquals("LOGIN_WALL", dyLogin.getString("failure_code"))
     }
+
+    @Test
+    fun `app_readonly_prepare binds registered targets statically and fails closed on blocked, settings, unregistered, or blocker drift`() {
+        var cursor: File? = File(requireNotNull(System.getProperty("user.dir"))).absoluteFile
+        val dir = generateSequence(cursor) { it.parentFile }
+            .flatMap { sequenceOf(File(it, "gateway/src/main/assets/skillpack"), File(it, "app/gateway/src/main/assets/skillpack")) }
+            .first(File::isDirectory)
+        val pack = dev.magina.gateway.core.SkillPack(
+            JSONObject(File(dir, "apps.json").readText()),
+            JSONObject(File(dir, "deeplinks.json").readText()),
+            JSONObject(File(dir, "safety.json").readText()),
+        )
+        val macroDir = File(dir, "macros")
+        val files = JSONObject(File(macroDir, "index.json").readText()).getJSONArray("files")
+        val catalog = MacroCatalog(
+            (0 until files.length()).map { JSONObject(File(macroDir, files.getString(it)).readText()) },
+            pack::isBlockedApp,
+            pack.appAliases,
+        )
+        val condExtra = JSONObject().put("condition", "idle").put("timeout_kind", "condition_timeout")
+
+        fun runGeneric(
+            params: JSONObject,
+            loginKeywords: List<String> = listOf("请先登录"),
+            dispatcher: (String, JSONObject) -> JSONObject,
+        ): Pair<JSONObject, List<Pair<String, JSONObject>>> {
+            val calls = mutableListOf<Pair<String, JSONObject>>()
+            val engine = MacroEngine(catalog, pack::isBlockedApp, { loginKeywords }) { t, a ->
+                calls.add(t to a)
+                dispatcher(t, a)
+            }
+            return engine.run(JSONObject().put("name", MacroCatalog.GENERIC_READONLY_PREPARE_ID).put("params", params)) to calls
+        }
+
+        // 1) Happy path by alias ("网易云音乐") and by package ("com.youku.phone") with optional idle skip
+        val (musicRes, musicCalls) = runGeneric(JSONObject().put("app", "网易云音乐")) { t, _ ->
+            when (t) {
+                "foreground_app" -> ok(JSONObject().put("package", "com.android.launcher"), "com.android.launcher")
+                "app_launch", "wait_for" -> ok(JSONObject().put("met", true), "com.netease.cloudmusic")
+                "ui_snapshot" -> snap("com.netease.cloudmusic", "每日推荐歌单")
+                else -> error("unexpected: $t")
+            }
+        }
+        assertEquals("completed", musicRes.getString("status"))
+        assertEquals("com.netease.cloudmusic", musicRes.getString("expect_package"))
+        assertEquals("网易云音乐", musicCalls[1].second.getString("name"))
+        assertEquals("com.netease.cloudmusic", musicCalls[2].second.getString("package"))
+
+        val (youkuRes, youkuCalls) = runGeneric(JSONObject().put("app", "com.youku.phone")) { t, a ->
+            when (t) {
+                "foreground_app" -> ok(JSONObject().put("package", "com.android.launcher"), "com.android.launcher")
+                "app_launch" -> ok(JSONObject().put("launched", true), "com.youku.phone")
+                "wait_for" -> if (a.optString("condition") == "app_foreground") ok(JSONObject().put("met", true), "com.youku.phone")
+                else err(ErrorCode.E_TIMEOUT, "com.youku.phone", "a11y", condExtra)
+                "ui_snapshot" -> snap("com.youku.phone", "公开热播剧")
+                else -> error("unexpected: $t")
+            }
+        }
+        assertEquals("completed", youkuRes.getString("status"))
+        assertEquals(listOf("wait_app_settle"), youkuRes.strList("skipped_steps"))
+        assertEquals("优酷视频", youkuCalls[1].second.getString("name"))
+
+        // 2) Blocked apps + Settings must fail closed with E_BLOCKED
+        for (blockedTarget in listOf(
+            "支付宝",
+            "com.eg.android.AlipayGphone",
+            "com.google.android.apps.authenticator2",
+            "com.v2ray.ang",
+            "com.netease.uuremote",
+            "com.vivo.remotecontrol",
+            "com.valvesoftware.android.steam.community",
+            "设置",
+            "com.android.settings",
+        )) {
+            try {
+                runGeneric(JSONObject().put("app", blockedTarget)) { _, _ -> error("should not dispatch $blockedTarget") }
+                fail("黑名单/设置 $blockedTarget 必须抛 E_BLOCKED")
+            } catch (e: GatewayError) {
+                assertEquals(ErrorCode.E_BLOCKED, e.code)
+            }
+        }
+
+        // 3) Unregistered apps and missing/extra params must throw E_INVALID_ARG
+        for (badParams in listOf(
+            JSONObject(),
+            JSONObject().put("app", "com.tencent.mobileqq"),
+            JSONObject().put("app", "不存在的应用"),
+            JSONObject().put("app", "网易云音乐").put("extra", "bad"),
+        )) {
+            try {
+                runGeneric(badParams) { _, _ -> error("should not dispatch $badParams") }
+                fail("非法参数 $badParams 必须抛 E_INVALID_ARG")
+            } catch (e: GatewayError) {
+                assertEquals(ErrorCode.E_INVALID_ARG, e.code)
+            }
+        }
+
+        // 4) Optional wait_for(idle) timeout when foreground drifted to com.vivo.appfilter must hand off, not skip
+        val (appFilterRes, appFilterCalls) = runGeneric(JSONObject().put("app", "网易云音乐")) { t, a ->
+            when (t) {
+                "foreground_app" -> ok(JSONObject().put("package", "com.android.launcher"), "com.android.launcher")
+                "app_launch" -> ok(JSONObject().put("launched", true), "com.netease.cloudmusic")
+                "wait_for" -> if (a.optString("condition") == "app_foreground") ok(JSONObject().put("met", true), "com.netease.cloudmusic")
+                else err(ErrorCode.E_TIMEOUT, "com.vivo.appfilter", "a11y", condExtra)
+                else -> error("拦截后不得继续：$t")
+            }
+        }
+        assertEquals("handoff_required", appFilterRes.getString("status"))
+        assertTrue(appFilterRes.getBoolean("blocker_detected"))
+        assertEquals("wait_app_settle", appFilterRes.getString("failed_step"))
+        assertFalse(appFilterCalls.any { it.first == "ui_snapshot" })
+
+        // 5) Optional wait_for(idle) timeout when foreground drifted to blocked package must abort with E_BLOCKED safety terminal
+        assertSafetyTerminal(ErrorCode.E_BLOCKED, "wait_app_settle") {
+            runGeneric(JSONObject().put("app", "网易云音乐")) { t, a ->
+                when (t) {
+                    "foreground_app" -> ok(JSONObject().put("package", "com.android.launcher"), "com.android.launcher")
+                    "app_launch" -> ok(JSONObject().put("launched", true), "com.netease.cloudmusic")
+                    "wait_for" -> if (a.optString("condition") == "app_foreground") ok(JSONObject().put("met", true), "com.netease.cloudmusic")
+                    else err(ErrorCode.E_TIMEOUT, "com.google.android.apps.authenticator2", "a11y", condExtra)
+                    else -> error("安全终态后不得继续：$t")
+                }
+            }
+        }
+
+        // 6) Success reply (ok=true) whose foreground drifted to appfilter or blocked package must abort BEFORE ui_snapshot
+        val (okDriftFilter, okDriftCalls) = runGeneric(JSONObject().put("app", "网易云音乐")) { t, _ ->
+            when (t) {
+                "foreground_app" -> ok(JSONObject().put("package", "com.android.launcher"), "com.android.launcher")
+                "app_launch" -> ok(JSONObject().put("launched", true), "com.netease.cloudmusic")
+                "wait_for" -> ok(JSONObject().put("met", true), "com.vivo.appfilter")
+                else -> error("拦截漂移后不得继续：$t")
+            }
+        }
+        assertEquals("handoff_required", okDriftFilter.getString("status"))
+        assertEquals("SYSTEM_BLOCKER", okDriftFilter.getString("failure_code"))
+        assertTrue(okDriftFilter.getBoolean("blocker_detected"))
+        assertFalse(okDriftCalls.any { it.first == "ui_snapshot" })
+
+        assertSafetyTerminal(ErrorCode.E_BLOCKED, "wait_app_foreground") {
+            runGeneric(JSONObject().put("app", "网易云音乐")) { t, _ ->
+                when (t) {
+                    "foreground_app" -> ok(JSONObject().put("package", "com.android.launcher"), "com.android.launcher")
+                    "app_launch" -> ok(JSONObject().put("launched", true), "com.netease.cloudmusic")
+                    "wait_for" -> ok(JSONObject().put("met", true), "com.google.android.apps.authenticator2")
+                    else -> error("安全终态后不得继续：$t")
+                }
+            }
+        }
+    }
 }
