@@ -2,11 +2,7 @@ package dev.magina.gateway
 
 import android.Manifest
 import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
+import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -18,590 +14,240 @@ import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import android.view.View
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
-import android.widget.Toast
+import android.widget.*
+import android.widget.LinearLayout.LayoutParams
 import dev.magina.gateway.a11y.GatewayA11yService
 import dev.magina.gateway.core.AuditFilter
 import dev.magina.gateway.core.AuditLogReader
-import dev.magina.gateway.core.AuditPage
 import dev.magina.gateway.mcp.McpServer
 import dev.magina.gateway.notification.GatewayNotificationListenerService
 import dev.magina.gateway.ui.GatewayDashboardModel
 import dev.magina.gateway.ui.GatewayHealthSnapshot
 import dev.magina.gateway.ui.PermissionCheckItem
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-/**
- * 设备端执行网关控制台（4 标签原生面板：状态自检 / 只读宏目录 / 只读技能包 / 只读审计回放）。
- *
- * 保持 `.MainActivity` 名称与轻量启动路径不变，兼容 `bootstrap-gateway.ps1` 与通知「查看全部证据」跳转。
- */
+/** 设备端执行网关 4-Tab 只读控制台（状态 / 宏目录 / 技能包 / 审计）。 */
 class MainActivity : Activity() {
+    private enum class Tab(val label: String) { STATUS("状态"), MACROS("宏目录"), SKILLS("技能包"), AUDIT("审计") }
 
-    private enum class Tab(val label: String) {
-        STATUS("状态"),
-        MACROS("宏目录"),
-        SKILLS("技能包"),
-        AUDIT("审计"),
-    }
-
-    private var activeTab: Tab = Tab.STATUS
-    private var tokenVisible: Boolean = false
-    private var auditFilter: AuditFilter = AuditFilter.ALL
-    private var selectedAuditDay: String? = null
-    private var availableAuditDays: List<String> = emptyList()
-    private var auditGeneration: Int = 0
-
-    private lateinit var headerView: TextView
-    private val tabButtons = LinkedHashMap<Tab, Button>()
-    private val tabContainers = LinkedHashMap<Tab, LinearLayout>()
-
-    private lateinit var statusSummaryView: TextView
-    private lateinit var tokenValueView: TextView
-    private lateinit var tokenToggleButton: Button
-
-    private lateinit var macroSummaryView: TextView
-    private lateinit var macroListContainer: LinearLayout
-    private lateinit var skillPackView: TextView
-
-    private lateinit var auditDayButton: Button
-    private lateinit var auditStatusStripView: TextView
-    private lateinit var auditContentView: TextView
+    private var activeTab = Tab.STATUS; private var tokenVisible = false; private var auditFilter = AuditFilter.ALL
+    private var selectedAuditDay: String? = null; private var availableAuditDays: List<String> = emptyList(); private var auditGeneration = 0
+    private lateinit var headerView: TextView; private lateinit var statusSummaryView: TextView
+    private lateinit var tokenValueView: TextView; private lateinit var tokenToggleButton: Button
+    private lateinit var macroSummaryView: TextView; private lateinit var macroListContainer: LinearLayout
+    private lateinit var skillPackView: TextView; private lateinit var auditDayButton: Button
+    private lateinit var auditStatusStripView: TextView; private lateinit var auditContentView: TextView
+    private val tabButtons = LinkedHashMap<Tab, Button>(); private val tabContainers = LinkedHashMap<Tab, LinearLayout>()
     private val auditFilterButtons = LinkedHashMap<AuditFilter, Button>()
-
-    private val auditExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val auditExecutor = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Gateway.init(this)
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#F5F6F8"))
-            setPadding(32, 48, 32, 32)
-        }
-
-        headerView = TextView(this).apply {
-            text = "手机 Agent 执行网关  v${BuildConfig.VERSION_NAME}"
-            textSize = 18f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#1A1C1E"))
-            setPadding(4, 0, 4, 16)
-        }
+        val root = col("#F5F6F8", 32, 48, 32, 32)
+        headerView = tv("手机 Agent 执行网关  v${BuildConfig.VERSION_NAME}", 18f, "#1A1C1E", true).apply { setPadding(4, 0, 4, 16) }
         root.addView(headerView)
-
-        val tabBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 16)
-        }
-        Tab.values().forEach { tab ->
-            val btn = Button(this).apply {
-                text = tab.label
-                textSize = 13f
-                setOnClickListener { switchTab(tab) }
-            }
-            tabButtons[tab] = btn
-            tabBar.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        }
+        val tabBar = row(16)
+        Tab.values().forEach { tab -> btn(tab.label, 13f) { switchTab(tab) }.also { tabButtons[tab] = it; tabBar.addView(it, weightLp()) } }
         root.addView(tabBar)
-
-        val scrollContent = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val content = col().apply {
+            addView(buildStatusTab().also { tabContainers[Tab.STATUS] = it })
+            addView(buildMacrosTab().also { tabContainers[Tab.MACROS] = it })
+            addView(buildSkillsTab().also { tabContainers[Tab.SKILLS] = it })
+            addView(buildAuditTab().also { tabContainers[Tab.AUDIT] = it })
         }
-        scrollContent.addView(buildStatusTab().also { tabContainers[Tab.STATUS] = it })
-        scrollContent.addView(buildMacrosTab().also { tabContainers[Tab.MACROS] = it })
-        scrollContent.addView(buildSkillsTab().also { tabContainers[Tab.SKILLS] = it })
-        scrollContent.addView(buildAuditTab().also { tabContainers[Tab.AUDIT] = it })
-
-        root.addView(
-            ScrollView(this).apply { addView(scrollContent) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f),
-        )
-
+        root.addView(ScrollView(this).apply { addView(content) }, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         setContentView(root)
         switchTab(Tab.STATUS)
     }
 
-    override fun onResume() {
-        super.onResume()
-        refreshAll()
-    }
+    override fun onResume() { super.onResume(); refreshStatus(); if (activeTab != Tab.STATUS) refreshTab(activeTab) }
+    override fun onPause() { if (tokenVisible) { tokenVisible = false; updateTokenDisplay() }; super.onPause() }
+    override fun onDestroy() { auditExecutor.shutdownNow(); super.onDestroy() }
 
-    override fun onPause() {
-        if (tokenVisible) {
-            tokenVisible = false
-            updateTokenDisplay()
-        }
-        super.onPause()
-    }
-
-    override fun onDestroy() {
-        auditExecutor.shutdownNow()
-        super.onDestroy()
-    }
-
-    private fun buildStatusTab(): LinearLayout {
-        val container = cardContainer()
-        statusSummaryView = monospaceTextView().apply {
-            setPadding(0, 0, 0, 24)
-        }
-        container.addView(statusSummaryView)
-
-        val tokenBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBackground("#EEF2F6")
-            setPadding(24, 20, 24, 20)
-        }
-        tokenValueView = TextView(this).apply {
-            textSize = 13f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#1A1C1E"))
-            setPadding(0, 0, 0, 12)
-        }
-        tokenBox.addView(tokenValueView)
-        val tokenActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        tokenToggleButton = Button(this).apply {
-            text = "显示 token"
-            setOnClickListener {
-                tokenVisible = !tokenVisible
-                updateTokenDisplay()
-            }
-        }
-        val copyTokenButton = Button(this).apply {
-            text = "复制 token"
-            setOnClickListener {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("gateway-token", Gateway.token()))
+    private fun buildStatusTab() = cardContainer().apply {
+        statusSummaryView = monoTv().apply { setPadding(0, 0, 0, 24) }; addView(statusSummaryView)
+        val tokenBox = col().apply {
+            background = cardBg("#EEF2F6"); setPadding(24, 20, 24, 20)
+            tokenValueView = monoTv("#1A1C1E").apply { setPadding(0, 0, 0, 12) }; addView(tokenValueView)
+            tokenToggleButton = btn("显示 token") { tokenVisible = !tokenVisible; updateTokenDisplay() }
+            val copyBtn = btn("复制 token") {
+                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("gateway-token", Gateway.token()))
                 Toast.makeText(this@MainActivity, "token 已复制", Toast.LENGTH_SHORT).show()
             }
+            addView(row().apply { addView(tokenToggleButton, weightLp()); addView(copyBtn, weightLp()) })
         }
-        tokenActions.addView(tokenToggleButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        tokenActions.addView(copyTokenButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        tokenBox.addView(tokenActions)
-        container.addView(tokenBox)
-
-        fun addActionButton(label: String, onClick: () -> Unit) {
-            container.addView(
-                Button(this).apply {
-                    text = label
-                    setOnClickListener { onClick() }
-                },
-            )
-        }
-
-        addActionButton("① 授予运行权限（蓝牙/通知/媒体）") { requestRuntimePermissions() }
-        addActionButton("② 开启无障碍服务") {
-            openSettingsScreen(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-        addActionButton("③ 启用网关输入法") {
-            openSettingsScreen(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
-        }
-        addActionButton("④ 授予悬浮窗（确认层）") {
-            openSettingsScreen(
-                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
-            )
-        }
-        addActionButton("⑤ 电池优化 / 后台保活设置") { openBatteryOptimizationSettings() }
-        addActionButton("⑥ 启动网关（开机自动恢复）") { serviceAction(start = true) }
-        addActionButton("开启通知使用权（L3 只读通道）") {
-            openSettingsScreen(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
-        addActionButton("停止网关（同时关闭开机恢复）") { serviceAction(start = false) }
-        addActionButton("刷新状态") { refreshStatus() }
-        return container
+        addView(tokenBox)
+        listOf<Pair<String, () -> Unit>>(
+            "① 授予运行权限（蓝牙/通知/媒体）" to ::requestRuntimePermissions,
+            "② 开启无障碍服务" to { openSettingsScreen(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+            "③ 启用网关输入法" to { openSettingsScreen(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+            "④ 授予悬浮窗（确认层）" to { openSettingsScreen(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) },
+            "⑤ 电池优化 / 后台保活设置" to ::openBatteryOptimizationSettings,
+            "⑥ 启动网关（开机自动恢复）" to { serviceAction(true) },
+            "开启通知使用权（L3 只读通道）" to { openSettingsScreen(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+            "停止网关（同时关闭开机恢复）" to { serviceAction(false) },
+            "刷新状态" to ::refreshStatus,
+        ).forEach { (l, a) -> addView(btn(l, onClick = a)) }
     }
 
-    private fun buildMacrosTab(): LinearLayout {
-        val container = cardContainer()
-        macroSummaryView = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.parseColor("#374151"))
-            setPadding(0, 0, 0, 16)
-        }
-        container.addView(macroSummaryView)
-        macroListContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        container.addView(macroListContainer)
-        return container
+    private fun buildMacrosTab() = cardContainer().apply {
+        macroSummaryView = tv("", 13f, "#374151").apply { setPadding(0, 0, 0, 16) }
+        macroListContainer = col(); addView(macroSummaryView); addView(macroListContainer)
     }
 
-    private fun buildSkillsTab(): LinearLayout {
-        val container = cardContainer()
-        skillPackView = monospaceTextView()
-        container.addView(skillPackView)
-        return container
-    }
+    private fun buildSkillsTab() = cardContainer().apply { skillPackView = monoTv(); addView(skillPackView) }
 
-    private fun buildAuditTab(): LinearLayout {
-        val container = cardContainer()
-        auditStatusStripView = TextView(this).apply {
-            text = "当日暂无审计记录"
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.parseColor("#0F172A"))
-            background = cardBackground("#E0F2FE")
-            setPadding(24, 18, 24, 18)
+    private fun buildAuditTab() = cardContainer().apply {
+        auditStatusStripView = tv("当日暂无审计记录", 13f, "#0F172A", true).apply { background = cardBg("#E0F2FE"); setPadding(24, 18, 24, 18) }
+        addView(auditStatusStripView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 12) })
+        val fRow = row(8)
+        AuditFilter.values().forEach { f -> btn(f.label, 12f) { auditFilter = f; refreshAuditTab() }.also { auditFilterButtons[f] = it; fRow.addView(it, weightLp()) } }
+        addView(fRow)
+        auditDayButton = btn("切换日期") {
+            if (availableAuditDays.size > 1) {
+                val i = availableAuditDays.indexOf(selectedAuditDay)
+                selectedAuditDay = availableAuditDays[if (i < 0) 0 else (i + 1) % availableAuditDays.size]
+                refreshAuditTab()
+            } else Toast.makeText(this@MainActivity, "当前仅有 1 天审计记录", Toast.LENGTH_SHORT).show()
         }
-        container.addView(
-            auditStatusStripView,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { setMargins(0, 0, 0, 12) },
-        )
-
-        val filterRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 8)
-        }
-        AuditFilter.values().forEach { filter ->
-            val btn = Button(this).apply {
-                text = filter.label
-                textSize = 12f
-                setOnClickListener {
-                    auditFilter = filter
-                    refreshAuditTab()
-                }
-            }
-            auditFilterButtons[filter] = btn
-            filterRow.addView(btn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        }
-        container.addView(filterRow)
-
-        val controlRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, 12)
-        }
-        auditDayButton = Button(this).apply {
-            text = "切换日期"
-            setOnClickListener {
-                if (availableAuditDays.size > 1) {
-                    val currentIndex = availableAuditDays.indexOf(selectedAuditDay)
-                    val nextIndex = if (currentIndex < 0) 0 else (currentIndex + 1) % availableAuditDays.size
-                    selectedAuditDay = availableAuditDays[nextIndex]
-                    refreshAuditTab()
-                } else {
-                    Toast.makeText(this@MainActivity, "当前仅有 1 天审计记录", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        val refreshAuditBtn = Button(this).apply {
-            text = "刷新审计"
-            setOnClickListener { refreshAuditTab() }
-        }
-        controlRow.addView(auditDayButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        controlRow.addView(refreshAuditBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        container.addView(controlRow)
-
-        auditContentView = monospaceTextView()
-        container.addView(auditContentView)
-        return container
+        addView(row(12).apply { addView(auditDayButton, weightLp()); addView(btn("刷新审计") { refreshAuditTab() }, weightLp()) })
+        auditContentView = monoTv(); addView(auditContentView)
     }
 
     private fun switchTab(target: Tab) {
         activeTab = target
-        Tab.values().forEach { tab ->
-            tabContainers[tab]?.visibility = if (tab == target) View.VISIBLE else View.GONE
-            val selected = tab == target
-            tabButtons[tab]?.apply {
-                setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                alpha = if (selected) 1.0f else 0.7f
-            }
-        }
-        when (target) {
-            Tab.STATUS -> refreshStatus()
-            Tab.MACROS -> refreshMacrosTab()
-            Tab.SKILLS -> refreshSkillsTab()
-            Tab.AUDIT -> refreshAuditTab()
-        }
+        Tab.values().forEach { t -> tabContainers[t]?.visibility = if (t == target) View.VISIBLE else View.GONE; tabButtons[t]?.setSelectedStyle(t == target) }
+        refreshTab(target)
     }
 
-    private fun refreshAll() {
-        refreshStatus()
-        if (activeTab == Tab.MACROS) refreshMacrosTab()
-        if (activeTab == Tab.SKILLS) refreshSkillsTab()
-        if (activeTab == Tab.AUDIT) refreshAuditTab()
+    private fun refreshTab(t: Tab) = when (t) {
+        Tab.STATUS -> refreshStatus(); Tab.MACROS -> refreshMacrosTab()
+        Tab.SKILLS -> { skillPackView.text = GatewayDashboardModel.buildSkillPackOverview(Gateway.skills) }
+        Tab.AUDIT -> refreshAuditTab()
     }
 
     private fun refreshStatus() {
-        val diag = GatewayA11yService.instance?.let { service ->
-            runCatching { service.foregroundDiagnostics() }.getOrNull()
-        }
-        val fgSummary = when {
-            GatewayA11yService.instance == null -> "无障碍未连接"
-            diag == null -> "诊断暂不可用"
-            diag.optBoolean("foreground_known", false) -> {
-                val pkg = diag.optString("package")
-                val act = diag.optString("activity").ifBlank { "(bootstrap)" }
-                "$pkg / $act"
-            }
+        val diag = GatewayA11yService.instance?.let { runCatching { it.foregroundDiagnostics() }.getOrNull() }
+        val fg = when {
+            GatewayA11yService.instance == null -> "无障碍未连接"; diag == null -> "诊断暂不可用"
+            diag.optBoolean("foreground_known", false) -> "${diag.optString("package")} / ${diag.optString("activity").ifBlank { "(bootstrap)" }}"
             else -> "未知（${diag.optString("foreground_reason", "unknown")}）"
         }
-        val topology = diag?.optString("window_topology", "unknown")?.ifBlank { "unknown" } ?: "a11y_disconnected"
-        val batteryIgnored = isIgnoringBatteryOptimizations()
-        val bootRestoreState = when {
-            GatewayService.bootChoiceSaveUnconfirmed -> "UNKNOWN（选择保存未确认）"
-            GatewayService.resumeAfterBoot(this) -> "已开启"
-            else -> "未开启"
-        }
-        val snapshot = GatewayHealthSnapshot(
-            versionName = BuildConfig.VERSION_NAME,
-            port = Gateway.DEFAULT_PORT,
-            serverRunning = McpServer.running,
-            bootRestoreState = bootRestoreState,
-            capabilities = Gateway.caps(),
-            auditWriteFailures = Gateway.audit.writeFailures,
-            foregroundSummary = fgSummary,
-            windowTopology = topology,
-            batteryOptimizationIgnored = batteryIgnored,
-            permissions = collectPermissions(batteryIgnored),
+        val topo = diag?.optString("window_topology", "unknown")?.ifBlank { "unknown" } ?: "a11y_disconnected"
+        val batt = runCatching { (getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName) }.getOrDefault(false)
+        val boot = when { GatewayService.bootChoiceSaveUnconfirmed -> "UNKNOWN（选择保存未确认）"; GatewayService.resumeAfterBoot(this) -> "已开启"; else -> "未开启" }
+        statusSummaryView.text = GatewayDashboardModel.formatHealthSummary(
+            GatewayHealthSnapshot(BuildConfig.VERSION_NAME, Gateway.DEFAULT_PORT, McpServer.running, boot, Gateway.caps(), Gateway.audit.writeFailures, fg, topo, batt, collectPermissions(batt)),
         )
-        statusSummaryView.text = GatewayDashboardModel.formatHealthSummary(snapshot)
         updateTokenDisplay()
     }
 
     private fun updateTokenDisplay() {
-        val rawToken = Gateway.token()
-        val shown = if (tokenVisible) rawToken else GatewayDashboardModel.maskToken(rawToken)
-        tokenValueView.text = "Token：$shown"
+        val raw = Gateway.token()
+        tokenValueView.text = "Token：${if (tokenVisible) raw else GatewayDashboardModel.maskToken(raw)}"
         tokenToggleButton.text = if (tokenVisible) "隐藏 token" else "显示 token"
     }
 
     private fun refreshMacrosTab() {
         val cards = GatewayDashboardModel.buildMacroCards(Gateway.macros.all())
-        val verifiedCount = cards.count { it.isVerified }
-        macroSummaryView.text = "共 ${cards.size} 枚内置声明式宏（已转正 $verifiedCount / 候选 ${cards.size - verifiedCount}）。\n" +
-            "本页仅只读展示；宏仅可经 MCP skill_macro_exec 调用并受统一安全门与确认卡约束。"
+        val verified = cards.count { it.isVerified }
+        macroSummaryView.text = "共 ${cards.size} 枚内置声明式宏（已转正 $verified / 候选 ${cards.size - verified}）。\n本页仅只读展示；宏仅可经 MCP skill_macro_exec 调用并受统一安全门与确认卡约束。"
         macroListContainer.removeAllViews()
-        cards.forEach { card ->
-            val block = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = cardBackground(if (card.isVerified) "#ECFDF5" else "#F3F4F6")
-                setPadding(24, 18, 24, 18)
+        cards.forEach { c ->
+            val block = col().apply {
+                background = cardBg(if (c.isVerified) "#ECFDF5" else "#F3F4F6"); setPadding(24, 18, 24, 18)
+                addView(tv("${c.id}  [${if (c.isVerified) "✅ 已转正 ${c.verified}" else "🧪 候选未实测"}]", 14f, if (c.isVerified) "#065F46" else "#374151", true))
+                addView(monoTv(size = 12f).apply {
+                    text = "应用：${c.app}（${c.expectPackage}） | ${if (c.readonly) "只读" else "读写"}\n用途：${c.description}\n参数：${c.paramsSummary}\n步骤（${c.stepCount}）：${c.stepToolsFlow}"
+                    setPadding(0, 8, 0, 0)
+                })
             }
-            val title = TextView(this).apply {
-                val badge = if (card.isVerified) "✅ 已转正 ${card.verified}" else "🧪 候选未实测"
-                text = "${card.id}  [$badge]"
-                textSize = 14f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (card.isVerified) "#065F46" else "#374151"))
-            }
-            val detail = TextView(this).apply {
-                val mode = if (card.readonly) "只读" else "读写"
-                text = buildString {
-                    appendLine("应用：${card.app}（${card.expectPackage}） | $mode")
-                    appendLine("用途：${card.description}")
-                    appendLine("参数：${card.paramsSummary}")
-                    append("步骤（${card.stepCount}）：${card.stepToolsFlow}")
-                }
-                textSize = 12f
-                typeface = Typeface.MONOSPACE
-                setTextColor(Color.parseColor("#1F2937"))
-                setPadding(0, 8, 0, 0)
-            }
-            block.addView(title)
-            block.addView(detail)
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { setMargins(0, 0, 0, 14) }
-            macroListContainer.addView(block, lp)
+            macroListContainer.addView(block, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { setMargins(0, 0, 0, 14) })
         }
-    }
-
-    private fun refreshSkillsTab() {
-        skillPackView.text = GatewayDashboardModel.buildSkillPackOverview(Gateway.skills).renderedText
     }
 
     private fun refreshAuditTab() {
-        AuditFilter.values().forEach { filter ->
-            val selected = filter == auditFilter
-            auditFilterButtons[filter]?.apply {
-                setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
-                alpha = if (selected) 1.0f else 0.7f
-            }
-        }
-        val gen = ++auditGeneration
-        val requestedDay = selectedAuditDay
-        val filter = auditFilter
-        val auditDir = Gateway.audit.auditDirectory()
+        AuditFilter.values().forEach { auditFilterButtons[it]?.setSelectedStyle(it == auditFilter) }
+        val gen = ++auditGeneration; val day = selectedAuditDay; val filter = auditFilter; val dir = Gateway.audit.auditDirectory()
         auditContentView.text = "正在读取审计日志…"
         auditExecutor.execute {
-            val page: AuditPage = AuditLogReader.readDay(auditDir, requestedDay, filter)
+            val page = AuditLogReader.readDay(dir, day, filter)
             val rendered = GatewayDashboardModel.formatAuditPage(page, filter)
             runOnUiThread {
                 if (isFinishing || isDestroyed || gen != auditGeneration) return@runOnUiThread
-                renderAuditPage(page, rendered)
+                availableAuditDays = page.availableDays; selectedAuditDay = page.dayKey
+                auditDayButton.text = page.dayKey?.let { "日期：$it" } ?: "切换日期"
+                auditStatusStripView.text = GatewayDashboardModel.formatAuditStatusStrip(page)
+                auditContentView.text = rendered
             }
         }
-    }
-
-    private fun renderAuditPage(page: AuditPage, rendered: String) {
-        availableAuditDays = page.availableDays
-        selectedAuditDay = page.dayKey
-        auditDayButton.text = if (page.dayKey != null) "日期：${page.dayKey}" else "切换日期"
-        auditStatusStripView.text = GatewayDashboardModel.formatAuditStatusStrip(page)
-        auditContentView.text = rendered
     }
 
     private fun collectPermissions(batteryIgnored: Boolean): List<PermissionCheckItem> {
-        val btGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-        val mediaGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-        } else {
-            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
+        fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+        val btOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || granted(Manifest.permission.BLUETOOTH_CONNECT)
+        val notifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || granted(Manifest.permission.POST_NOTIFICATIONS)
+        val mediaOk = granted(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE)
+        val nlHint = if (GatewayNotificationListenerService.isAccessGranted(this)) "已授权但监听服务尚未连接；若刚开启可稍候或重新开关通知使用权" else "点「开启通知使用权（L3 只读通道）」按需授权"
         return listOf(
-            PermissionCheckItem(
-                key = "a11y",
-                label = "无障碍服务（GatewayA11yService）",
-                granted = GatewayA11yService.instance != null,
-                requiredForCore = true,
-                guidance = "点「开启无障碍服务」启用执行网关",
-            ),
-            PermissionCheckItem(
-                key = "overlay",
-                label = "悬浮窗权限（ConfirmOverlay）",
-                granted = Settings.canDrawOverlays(this),
-                requiredForCore = true,
-                guidance = "点「授予悬浮窗」以允许危险动作确认卡",
-            ),
-            PermissionCheckItem(
-                key = "ime",
-                label = "网关输入法（GatewayIme）",
-                granted = Gateway.imeEnabled(),
-                requiredForCore = true,
-                guidance = "点「启用网关输入法」以启用中文注入通道",
-            ),
-            PermissionCheckItem(
-                key = "notifications",
-                label = "通知权限（前台服务与审批提醒）",
-                granted = notifGranted,
-                requiredForCore = false,
-                guidance = "点「授予运行权限」允许弹窗通知",
-            ),
-            PermissionCheckItem(
-                key = "bluetooth",
-                label = "蓝牙读取权限（BLUETOOTH_CONNECT）",
-                granted = btGranted,
-                requiredForCore = false,
-                guidance = "点「授予运行权限」后才可读取蓝牙状态",
-            ),
-            PermissionCheckItem(
-                key = "media",
-                label = "媒体读取权限（media_query）",
-                granted = mediaGranted,
-                requiredForCore = false,
-                guidance = "点「授予运行权限」后可查截图与相册",
-            ),
-            PermissionCheckItem(
-                key = "battery",
-                label = "忽略电池优化（后台保活）",
-                granted = batteryIgnored,
-                requiredForCore = false,
-                guidance = "点「电池优化 / 后台保活设置」放行执行网关",
-            ),
-            PermissionCheckItem(
-                key = "notif_listener",
-                label = "通知读取通道（L3 只读，可选）",
-                granted = GatewayNotificationListenerService.isConnectedAndGranted(this),
-                requiredForCore = false,
-                guidance = if (GatewayNotificationListenerService.isAccessGranted(this)) {
-                    "已授权但监听服务尚未连接；若刚开启可稍候或重新开关通知使用权"
-                } else {
-                    "点「开启通知使用权（L3 只读通道）」按需授权"
-                },
-            ),
+            PermissionCheckItem("a11y", "无障碍服务（GatewayA11yService）", GatewayA11yService.instance != null, true, "点「开启无障碍服务」启用执行网关"),
+            PermissionCheckItem("overlay", "悬浮窗权限（ConfirmOverlay）", Settings.canDrawOverlays(this), true, "点「授予悬浮窗」以允许危险动作确认卡"),
+            PermissionCheckItem("ime", "网关输入法（GatewayIme）", Gateway.imeEnabled(), true, "点「启用网关输入法」以启用中文注入通道"),
+            PermissionCheckItem("notifications", "通知权限（前台服务与审批提醒）", notifOk, false, "点「授予运行权限」允许弹窗通知"),
+            PermissionCheckItem("bluetooth", "蓝牙读取权限（BLUETOOTH_CONNECT）", btOk, false, "点「授予运行权限」后才可读取蓝牙状态"),
+            PermissionCheckItem("media", "媒体读取权限（media_query）", mediaOk, false, "点「授予运行权限」后可查截图与相册"),
+            PermissionCheckItem("battery", "忽略电池优化（后台保活）", batteryIgnored, false, "点「电池优化 / 后台保活设置」放行执行网关"),
+            PermissionCheckItem("notif_listener", "通知读取通道（L3 只读，可选）", GatewayNotificationListenerService.isConnectedAndGranted(this), false, nlHint),
         )
     }
 
-    private fun isIgnoringBatteryOptimizations(): Boolean = runCatching {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        pm.isIgnoringBatteryOptimizations(packageName)
-    }.getOrDefault(false)
-
     private fun requestRuntimePermissions() {
         val perms = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(Manifest.permission.BLUETOOTH_CONNECT)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-                add(Manifest.permission.READ_MEDIA_IMAGES)
-            } else {
-                add(Manifest.permission.READ_EXTERNAL_STORAGE)
-            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(Manifest.permission.BLUETOOTH_CONNECT)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) { add(Manifest.permission.POST_NOTIFICATIONS); add(Manifest.permission.READ_MEDIA_IMAGES) }
+            else add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-        if (perms.isNotEmpty()) {
-            requestPermissions(perms.toTypedArray(), 1)
-        }
+        if (perms.isNotEmpty()) requestPermissions(perms.toTypedArray(), 1)
     }
 
     private fun openBatteryOptimizationSettings() {
-        val batteryIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-        try {
-            startActivity(batteryIntent)
-        } catch (_: ActivityNotFoundException) {
-            openSettingsScreen(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
-            )
+        try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: ActivityNotFoundException) {
+            openSettingsScreen(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }
     }
 
     private fun openSettingsScreen(intent: Intent) {
-        try {
-            startActivity(intent)
-        } catch (error: ActivityNotFoundException) {
-            Log.w("GatewayUi", "无法打开设置页: ${intent.action}", error)
+        try { startActivity(intent) } catch (e: ActivityNotFoundException) {
+            Log.w("GatewayUi", "无法打开设置页: ${intent.action}", e)
             Toast.makeText(this, "设备未提供对应设置入口，请在系统设置手动查找", Toast.LENGTH_LONG).show()
         }
     }
 
     private fun serviceAction(start: Boolean) {
-        try {
-            if (start) GatewayService.start(this) else GatewayService.stop(this)
-        } catch (error: RuntimeException) {
-            Log.w("GatewayUi", "用户切换网关服务失败", error)
-            val message = if (GatewayService.bootChoiceSaveUnconfirmed) {
-                "操作未完整完成；开机恢复选择保存未确认，请检查状态"
-            } else {
-                "系统未完成服务操作，请检查状态"
-            }
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        try { if (start) GatewayService.start(this) else GatewayService.stop(this) } catch (e: RuntimeException) {
+            Log.w("GatewayUi", "用户切换网关服务失败", e)
+            Toast.makeText(this, if (GatewayService.bootChoiceSaveUnconfirmed) "操作未完整完成；开机恢复选择保存未确认，请检查状态" else "系统未完成服务操作，请检查状态", Toast.LENGTH_LONG).show()
         }
-        headerView.postDelayed({
-            if (!isFinishing && !isDestroyed) refreshStatus()
-        }, 500)
+        headerView.postDelayed({ if (!isFinishing && !isDestroyed) refreshStatus() }, 500)
     }
 
-    private fun cardContainer(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = cardBackground("#FFFFFF")
-        setPadding(28, 28, 28, 28)
+    private fun Button.setSelectedStyle(sel: Boolean) { setTypeface(null, if (sel) Typeface.BOLD else Typeface.NORMAL); alpha = if (sel) 1f else 0.7f }
+    private fun col(bg: String? = null, l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; bg?.let { setBackgroundColor(Color.parseColor(it)) }
+        if (l != 0 || t != 0 || r != 0 || b != 0) setPadding(l, t, r, b)
     }
-
-    private fun monospaceTextView(): TextView = TextView(this).apply {
-        textSize = 13f
-        typeface = Typeface.MONOSPACE
-        setTextColor(Color.parseColor("#1F2937"))
+    private fun row(bottomPad: Int = 0) = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; if (bottomPad != 0) setPadding(0, 0, 0, bottomPad) }
+    private fun cardContainer() = col().apply { background = cardBg("#FFFFFF"); setPadding(28, 28, 28, 28) }
+    private fun cardBg(hex: String) = GradientDrawable().apply { setColor(Color.parseColor(hex)); cornerRadius = 16f }
+    private fun weightLp() = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+    private fun tv(text: String, size: Float, color: String, bold: Boolean = false) = TextView(this).apply {
+        this.text = text; textSize = size; setTextColor(Color.parseColor(color)); if (bold) setTypeface(typeface, Typeface.BOLD)
     }
-
-    private fun cardBackground(hexColor: String): GradientDrawable = GradientDrawable().apply {
-        setColor(Color.parseColor(hexColor))
-        cornerRadius = 16f
+    private fun monoTv(color: String = "#1F2937", size: Float = 13f) = TextView(this).apply {
+        textSize = size; typeface = Typeface.MONOSPACE; setTextColor(Color.parseColor(color))
+    }
+    private fun btn(label: String, size: Float? = null, onClick: () -> Unit) = Button(this).apply {
+        text = label; size?.let { textSize = it }; setOnClickListener { onClick() }
     }
 }
