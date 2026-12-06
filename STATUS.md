@@ -19,7 +19,7 @@
 
 ## 卡在哪与已知边界
 
-- **阶段 9 收口态（无阻断瓶颈）**：阶段 9A（单会话降本）、9B（淘宝/B 站搜索宏与 `taobao://s.taobao.com` 转正至 **21/22 枚宏**，及微信受控 `send-text` 现场 `ConfirmOverlay` `confirmed_and_verified`）与 9C（USB 与无线 ADB 4/4 真机验收）均已通过 [PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99) 合入 `main`；当前仅余无线调试深度休眠长时重连观测与阶段 10 按需能力。
+- **阶段 9 与输入栏 OCR 读回均已闭环（无阻断瓶颈）**：阶段 9A（单会话降本）、9B（淘宝/B 站搜索宏与 `taobao://s.taobao.com` 转正至 **21/22 枚宏**，及微信受控 `send-text` 现场 `ConfirmOverlay` `confirmed_and_verified`）、9C（USB 与无线 ADB 4/4 真机验收，[PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99)）以及输入栏 OCR 单通道/2× 读回修复与约 7 小时休眠重连实测（[PR #101](https://github.com/MaginaLW/agent-for-mobile/pull/101)）均已合入 `main`；当前转入阶段 10 按需能力。
 - **ROM 与页面边界（已归因，非阻断）**：
   - `com.android.settings` 前台会触发 `com.vivo.safecenter` 撤销无障碍，状态与通知只读一律走 L1/L3 API-first（[vivo 记录](docs/knowledge/android/vivo-originos.md)）；
   - `com.android.filemanager` 留置前台再切独立 App 会触发 `window_id_mismatch`，切离须返回桌面或冷启（[系统内置App.md](docs/knowledge/apps/系统内置App.md)）；
@@ -28,12 +28,13 @@
 
 ## 下一步
 
-1. **阶段 10（按需远期，防过度建设）**：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace 离线宏草案脚本、Tailscale 跨网只读评估；以及无线调试休眠长时重连稳定性、其余 4 个摸底未注册内置 App、低频弹窗自然复现、横屏左窗→冷启单笔连跑与标准竖屏 P0（`notification_reply` / `ui_diff` / `app_stop` 维持下架）。
+1. **阶段 10（按需远期，防过度建设）**：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace 离线宏草案脚本、Tailscale 跨网只读评估；以及其余 4 个摸底未注册内置 App、低频弹窗自然复现、横屏左窗→冷启单笔连跑与标准竖屏 P0（`notification_reply` / `ui_diff` / `app_stop` 维持下架）。
 
 ## 已闭环阶段索引
 
 | 阶段 / PR | 核心交付与真机验收结论 | 验收记录 |
 |---|---|---|
+| 输入栏 OCR 单通道与纯无线复测（[PR #101](https://github.com/MaginaLW/agent-for-mobile/pull/101)） | `OcrEngine.recognizePass` + `OcrReadbackPolicy` 单通道/惰性 2× 读回修复（`Task` 回调安全回收）、PA2553 约 7h 休眠端口轮换与 Windows mDNS 实测、纯无线 `-Mode standard` 微信 `send-text` `confirmed_and_verified`（`52s` / `decided_via=overlay`） | [12-06 OCR 读回与纯无线验收](docs/runs/2026-12-06-PA2553-输入栏OCR单通道与2x读回修复验收.md) |
 | 阶段 1–3（[PR #18](https://github.com/MaginaLW/agent-for-mobile/pull/18), [#21](https://github.com/MaginaLW/agent-for-mobile/pull/21), [#86](https://github.com/MaginaLW/agent-for-mobile/pull/86)） | PA2553 非微信主验收、本地测试台 `ConfirmOverlay` Allow/Stale/Deny、无障碍精确还原、传输健康快照与深链技能包对齐 | [非微信主验收](docs/runs/2026-11-18-PA2553非微信主验收.md) · [小红书实测](docs/runs/2026-11-18-PA2553小红书只读验收.md) · [本地确认卡](docs/runs/2026-11-19-PA2553本地确认卡验收.md) · [阶段 3 验收](docs/runs/2026-11-24-PA2553阶段3与M3宏样板真机验收.md) |
 | 横屏微信全链（[PR #47](https://github.com/MaginaLW/agent-for-mobile/pull/47), [#75](https://github.com/MaginaLW/agent-for-mobile/pull/75), [#79](https://github.com/MaginaLW/agent-for-mobile/pull/79)–[#83](https://github.com/MaginaLW/agent-for-mobile/pull/83)） | 固定 OCR 裁区、4B 封口、4A `IME_CURSOR_ANCHOR`、分窗切片与繁简折叠、三起点就位 + `ConfirmOverlay` 发送投递闭环 | [微信实测](docs/knowledge/apps/wechat.md) · [OCR 对照](docs/runs/2026-11-20-OCR固定裁区离线对照.md) |
 | 阶段 4–5A（`94b8dcd`, `57c4532`, [#88](https://github.com/MaginaLW/agent-for-mobile/pull/88)–[#91](https://github.com/MaginaLW/agent-for-mobile/pull/91)） | 核心模块拆分、M3 宏引擎 + `skip_if_ref_missing`、`bootstrap-gateway.ps1`、双宏与深化宏真机转正（淘宝/微信/小红书/B 站） | [11-25 并行](docs/runs/2026-11-25-PA2553并行双线真机验收.md) · [11-25 Wave2](docs/runs/2026-11-25-PA2553-M3双宏转正与Wave2验收.md) · [11-25 B 站](docs/runs/2026-11-25-PA2553-B站只读宏验收.md) · [11-26 5A](docs/runs/2026-11-26-PA2553-阶段5A深化宏与冷态起服验收.md) |

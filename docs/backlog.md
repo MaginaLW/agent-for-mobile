@@ -15,6 +15,7 @@
 
 | 阶段 / PR | 核心交付与真机结论 | 记录 |
 |---|---|---|
+| 输入栏 OCR 单通道与纯无线复测（[PR #101](https://github.com/MaginaLW/agent-for-mobile/pull/101)） | `OcrEngine.recognizePass` + `OcrReadbackPolicy` 单通道/惰性 2× 读回修复（`Task` 完成回调回收）、约 7h 休眠无线端口轮换观测与纯无线 `-Mode standard` 微信 `send-text` 现场 `ConfirmOverlay` 闭环（`52s`） | [12-06 OCR 读回与纯无线验收](runs/2026-12-06-PA2553-输入栏OCR单通道与2x读回修复验收.md) |
 | 阶段 9A / 9B / 9C（[PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99)） | `-SessionMode single-session` 单会话降本 A/B（派单 `-75%` / 耗时 `-45.2%` / 未缓存 `-70.0%`）、`taobao_search_prepare` + `taobao://s.taobao.com` + `bili_search_prepare` 转正（21/22 宏）、微信受控快捷工作流（`OcrEngine` 双框去重 + 现场 `ConfirmOverlay` 闭环）、全链路 `-Serial`/`-LocalPort` 与无线 ADB 4/4 真机验收 | [12-05 9A/9B](runs/2026-12-05-PA2553-阶段9A与9B真机验收.md) · [12-06 9B/9C](runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md) |
 | 阶段 8A / 8B-1（[PR #98](https://github.com/MaginaLW/agent-for-mobile/pull/98)） | `optional wait_for(idle\|text_appears)` 双白名单、`screenTexts()` 非稀疏清零、`bili_readonly_feed_prepare` v2（23s / 37k）转正、台账 `-ByStage`/`-RecentDays`、`-JsonSummary`、本地仪表盘与控制台日统计条 | [12-05 阶段 8A/8B-1 验收](runs/2026-12-05-PA2553-阶段8A与8B1真机验收.md) |
 | 阶段 7A / 7B 选项 II（[PR #97](https://github.com/MaginaLW/agent-for-mobile/pull/97)） | 日常编排批锁与生命周期托管、台账 `-ByPeriod`、Codex 0.171 双块解包、`finishShareResult`、微信分享落地 `MvvmContactListUI` 入库与 M0-4 现场 `ConfirmOverlay` 发图全链闭环 | [12-05 阶段 7A/7B 验收](runs/2026-12-05-PA2553-阶段7A日常编排与7B微信发图真机验收.md) |
@@ -30,7 +31,6 @@
 - M1b 下架占位工具：`notification_reply`（须先做 S5 RemoteInput 核定）、`ui_diff`、Shizuku 强停（`app_stop`）仍维持从 `tools/list` 下架未注册，按需实施与必验失败路径见 [能力现状](knowledge/android/m1b-capabilities.md)。
 - 其余 4 个已摸底未注册内置 App（相机/电子邮件/联系人/应用商店）与未装社交 App（知乎/微博；快手明确排除）；`jd_readonly_prepare` 登录态补验与 B 站/抖音低频弹窗自然复现补验。
 - 横屏「左窗 → 冷 `ChattingUI` → 聚焦右窗」单笔连跑可选补验，以及标准竖屏 P0（`Allow`/`Stale`/`Deny`，[标准入口](runbooks/P0-safety-hard-gate-smoke.md#2-标准入口)）。
-- PA2553 无线调试深度休眠后的长时重连稳定性观测（[无线 ADB runbook](runbooks/PA2553无线ADB接入.md)）。
 
 ## 4. 有效决定
 
