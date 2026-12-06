@@ -28,19 +28,28 @@ internal class MacroEngine(
         if (unknownTop.isNotEmpty()) throw invalidArg("skill_macro_exec 不接受未声明字段：${unknownTop.joinToString(",")}")
         val name = (args.opt("name") as? String)?.trim().orEmpty()
         if (name.isEmpty()) throw invalidArg("skill_macro_exec 缺少必填参数 name")
-        val spec = catalog.find(name) ?: throw GatewayError(
-            ErrorCode.E_INVALID_ARG, "未注册的生产宏：$name", channel = "macro", retryable = false,
-            fallback = "先调用 skill_macro_list 查看已注册宏名称与参数",
-        )
-        if (isBlockedApp(spec.expectPackage)) throw GatewayError(
-            ErrorCode.E_BLOCKED, "宏目标应用（${spec.expectPackage}）属于敏感黑名单，拒绝执行", channel = "safety", retryable = false,
-        )
         val paramsObj = when (val raw = args.opt("params")) {
             null, JSONObject.NULL -> JSONObject()
             is JSONObject -> raw
             else -> throw invalidArg("skill_macro_exec params 必须为 JSON 对象")
         }
-        val boundParams = bindAndValidateParams(spec, paramsObj)
+        val (spec, boundParams) = if (name == MacroCatalog.GENERIC_READONLY_PREPARE_ID && catalog.hasGenericReadonlyPrepare()) {
+            val extra = paramsObj.keys().asSequence().toSet() - setOf("app")
+            if (extra.isNotEmpty()) throw invalidArg("宏 ${MacroCatalog.GENERIC_READONLY_PREPARE_ID} 不接受未声明参数：${extra.sorted().joinToString(",")}")
+            val rawApp = paramsObj.opt("app")
+            if (rawApp == null || rawApp == JSONObject.NULL) throw invalidArg("宏 ${MacroCatalog.GENERIC_READONLY_PREPARE_ID} 缺少必填参数：app")
+            if (rawApp !is String) throw invalidArg("宏 ${MacroCatalog.GENERIC_READONLY_PREPARE_ID} 参数 app 必须为字符串")
+            catalog.resolveGenericReadonlyPrepare(rawApp) to emptyMap()
+        } else {
+            val found = catalog.find(name) ?: throw GatewayError(
+                ErrorCode.E_INVALID_ARG, "未注册的生产宏：$name", channel = "macro", retryable = false,
+                fallback = "先调用 skill_macro_list 查看已注册宏名称与参数",
+            )
+            if (isBlockedApp(found.expectPackage)) throw GatewayError(
+                ErrorCode.E_BLOCKED, "宏目标应用（${found.expectPackage}）属于敏感黑名单，拒绝执行", channel = "safety", retryable = false,
+            )
+            found to bindAndValidateParams(found, paramsObj)
+        }
 
         val completed = ArrayList<String>()
         val skipped = ArrayList<String>()
@@ -87,9 +96,20 @@ internal class MacroEngine(
                         errFallback.ifEmpty { "按站规立即停下并报告失败，不得重试或换路" }, extra,
                     )
                 }
-                if (canSkipOptionalFailure(step, errCode, errChannel, errExtra)) { skipped.add(step.id); continue }
                 val actualPkg = errExtra?.optString("actual_package").orEmpty().ifEmpty { ctx.optString("app") }
-                val blocker = actualPkg == APPFILTER_PKG || ctx.optString("app") == APPFILTER_PKG
+                val ctxApp = ctx.optString("app")
+                if (isBlockedApp(actualPkg) || isBlockedApp(ctxApp)) {
+                    val blockedPkg = actualPkg.takeIf(isBlockedApp) ?: ctxApp
+                    val extra = JSONObject().put("macro_id", spec.id).put("failed_step", step.id)
+                        .put("completed_steps", JSONArray(completed)).put("handoff_allowed", false)
+                        .put("actual_package", blockedPkg)
+                    throw GatewayError(
+                        ErrorCode.E_BLOCKED, "宏 ${spec.id} 在步骤 ${step.id} 前台落入敏感黑名单（$blockedPkg），立即中止",
+                        "safety", false, "按站规立即停下并报告失败，不得跳过或重试", extra,
+                    )
+                }
+                val blocker = actualPkg == APPFILTER_PKG || ctxApp == APPFILTER_PKG
+                if (!blocker && canSkipOptionalFailure(step, errCode, errChannel, errExtra)) { skipped.add(step.id); continue }
                 return handoff(
                     step.id, errCode, errMsg, blocker,
                     if (blocker) APPFILTER_HINT else errFallback.ifEmpty { "请由大脑从当前页面断点接管继续操作" },
@@ -100,6 +120,20 @@ internal class MacroEngine(
             val data = env.optJSONObject("data") ?: JSONObject()
             val observedPkg = data.optString("actual_package").trim()
                 .ifEmpty { data.optString("package").trim() }.ifEmpty { ctx.optString("app").trim() }
+            val okCtxApp = ctx.optString("app").trim()
+            if (isBlockedApp(observedPkg) || isBlockedApp(okCtxApp)) {
+                val blockedPkg = observedPkg.takeIf(isBlockedApp) ?: okCtxApp
+                val extra = JSONObject().put("macro_id", spec.id).put("failed_step", step.id)
+                    .put("completed_steps", JSONArray(completed)).put("handoff_allowed", false)
+                    .put("actual_package", blockedPkg)
+                throw GatewayError(
+                    ErrorCode.E_BLOCKED, "宏 ${spec.id} 在步骤 ${step.id} 前台落入敏感黑名单（$blockedPkg），立即中止",
+                    "safety", false, "按站规立即停下并报告失败，不得继续或跳过", extra,
+                )
+            }
+            if (observedPkg == APPFILTER_PKG || okCtxApp == APPFILTER_PKG) {
+                return handoff(step.id, "SYSTEM_BLOCKER", "步骤 ${step.id} 检测到系统拦截弹窗（$APPFILTER_PKG）", true, APPFILTER_HINT, ctx, APPFILTER_PKG, data)
+            }
 
             step.handoffIfForegroundIs?.takeIf { observedPkg == it }?.let { targetFg ->
                 val reason = step.handoffReason ?: "当前前台已在 $targetFg，交由大脑按目标页站内入口接管"

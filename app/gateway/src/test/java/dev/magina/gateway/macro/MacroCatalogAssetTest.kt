@@ -192,6 +192,22 @@ class MacroCatalogAssetTest {
                 }
             }
         }
+
+        // 注入 SkillPack aliases 后，listForBrain 暴露通用准备宏 app_readonly_prepare（合计 23 项）
+        val macroDir = File(skillpackDir(), "macros")
+        val macroFiles = JSONObject(File(macroDir, "index.json").readText()).getJSONArray("files")
+        val rawMacros = (0 until macroFiles.length()).map { JSONObject(File(macroDir, macroFiles.getString(it)).readText()) }
+        val genericCatalog = MacroCatalog(rawMacros, pack::isBlockedApp, pack.appAliases)
+        val genericListed = genericCatalog.listForBrain()
+        assertEquals(23, genericListed.getInt("count"))
+        val genericItem = (0 until genericListed.getJSONArray("macros").length())
+            .map { genericListed.getJSONArray("macros").getJSONObject(it) }
+            .firstOrNull { it.getString("id") == MacroCatalog.GENERIC_READONLY_PREPARE_ID }
+        assertNotNull("listForBrain 必须包含 app_readonly_prepare", genericItem)
+        assertTrue(genericItem!!.getBoolean("readonly"))
+        assertEquals("", genericItem.getString("verified"))
+        assertEquals("candidate_unverified", genericItem.getString("status"))
+        assertTrue(genericItem.getJSONObject("params").getJSONObject("app").getBoolean("required"))
     }
 
     @Test

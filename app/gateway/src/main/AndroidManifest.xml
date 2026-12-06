@@ -36,6 +36,27 @@
         <package android:name="com.vivo.browser" />
         <package android:name="com.android.bbkmusic" />
         <package android:name="com.ss.android.ugc.aweme" />
+        <package android:name="com.youku.phone" />
+        <package android:name="com.netease.cloudmusic" />
+        <package android:name="air.tv.douyu.android" />
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.dragon.read" />
+        <package android:name="com.chaozh.iReader" />
+        <package android:name="com.phoenix.read" />
+        <package android:name="com.android.chrome" />
+        <package android:name="com.quark.browser" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.autonavi.minimap" />
+        <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.vivo.translator" />
+        <package android:name="com.reddit.frontpage" />
+        <package android:name="com.github.android" />
+        <package android:name="com.bbk.appstore" />
+        <package android:name="com.android.vending" />
+        <package android:name="com.twitter.android" />
+        <package android:name="com.ss.android.ugc.trill" />
+        <package android:name="com.midea.ai.appliances" />
+        <package android:name="com.vivo.vhome" />
     </queries>
 
     <application

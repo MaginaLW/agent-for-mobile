@@ -46,13 +46,24 @@ internal data class MacroSpec(
 /** 生产声明式宏目录（数据源 assets/skillpack/macros/，与 debug P0 宏隔离）。 */
 class MacroCatalog internal constructor(
     rawMacros: List<JSONObject>,
-    isBlockedApp: (String?) -> Boolean,
+    private val isBlockedApp: (String?) -> Boolean,
+    private val registeredAliases: Map<String, String>,
 ) {
-    constructor(context: Context, isBlockedApp: (String?) -> Boolean) : this(loadFromAssets(context), isBlockedApp)
+    internal constructor(
+        rawMacros: List<JSONObject>,
+        isBlockedApp: (String?) -> Boolean,
+    ) : this(rawMacros, isBlockedApp, emptyMap())
+
+    constructor(
+        context: Context,
+        isBlockedApp: (String?) -> Boolean,
+        registeredAliases: Map<String, String> = emptyMap(),
+    ) : this(loadFromAssets(context), isBlockedApp, registeredAliases)
 
     internal val macrosById: Map<String, MacroSpec> = LinkedHashMap<String, MacroSpec>().apply {
         for (raw in rawMacros) {
             val parsed = MacroContract.parseMacroSpec(raw, isBlockedApp)
+            require(parsed.id != GENERIC_READONLY_PREPARE_ID) { "静态宏不得占用保留 id：$GENERIC_READONLY_PREPARE_ID" }
             require(!containsKey(parsed.id)) { "存在重复宏定义：${parsed.id}" }
             put(parsed.id, parsed)
         }
@@ -60,6 +71,79 @@ class MacroCatalog internal constructor(
 
     internal fun find(id: String): MacroSpec? = macrosById[id]
     internal fun all(): List<MacroSpec> = macrosById.values.toList()
+    internal fun hasGenericReadonlyPrepare(): Boolean = registeredAliases.isNotEmpty()
+
+    internal fun resolveGenericReadonlyPrepare(appQuery: String): MacroSpec {
+        val q = appQuery.trim()
+        if (q.isEmpty() || q.length > 96) throw GatewayError(
+            ErrorCode.E_INVALID_ARG, "宏 $GENERIC_READONLY_PREPARE_ID 参数 app 长度需在 1..96 之间",
+            channel = "macro", retryable = false,
+        )
+        val resolved = registeredAliases[q]?.let { q to it }
+            ?: registeredAliases.entries.firstOrNull { it.value == q }?.let { it.key to it.value }
+        if (resolved == null) {
+            if (isBlockedApp(q)) throw GatewayError(
+                ErrorCode.E_BLOCKED, "宏目标应用（$q）属于敏感黑名单，拒绝执行",
+                channel = "safety", retryable = false,
+            )
+            throw GatewayError(
+                ErrorCode.E_INVALID_ARG, "目标应用未在技能包 aliases 登记：$q",
+                channel = "macro", retryable = false,
+                fallback = "先调用 skillpack_lookup() 查看已登记应用别名与包名",
+            )
+        }
+        val (canonicalAlias, canonicalPkg) = resolved
+        if (isBlockedApp(canonicalPkg)) throw GatewayError(
+            ErrorCode.E_BLOCKED, "宏目标应用（$canonicalPkg）属于敏感黑名单，拒绝执行",
+            channel = "safety", retryable = false,
+        )
+        if (canonicalPkg == SETTINGS_PACKAGE) throw GatewayError(
+            ErrorCode.E_BLOCKED, "系统设置禁止通过通用 UI 前置宏拉起（OriginOS 会触发安全中心撤销无障碍）",
+            channel = "safety", retryable = false,
+            fallback = "改用 settings_state_readonly_check 或 system_get_state",
+        )
+        val rawSpec = JSONObject()
+            .put("id", GENERIC_READONLY_PREPARE_ID)
+            .put("version", 1)
+            .put("app", canonicalAlias)
+            .put("expect_package", canonicalPkg)
+            .put("description", "通用只读前置宏：绑定 $canonicalAlias（$canonicalPkg）并采集完整快照。")
+            .put("readonly", true)
+            .put("verified", "")
+            .put("params", JSONObject())
+            .put(
+                "steps",
+                JSONArray()
+                    .put(
+                        JSONObject().put("id", "check_foreground").put("tool", "foreground_app").put("args", JSONObject())
+                            .put("assertions", JSONObject().put("not_packages", JSONArray().put("com.vivo.appfilter"))),
+                    )
+                    .put(
+                        JSONObject().put("id", "launch_app").put("tool", "app_launch")
+                            .put("args", JSONObject().put("name", canonicalAlias)),
+                    )
+                    .put(
+                        JSONObject().put("id", "wait_app_foreground").put("tool", "wait_for")
+                            .put("args", JSONObject().put("condition", "app_foreground").put("package", canonicalPkg).put("timeout_ms", 5000)),
+                    )
+                    .put(
+                        JSONObject().put("id", "wait_app_settle").put("tool", "wait_for")
+                            .put("args", JSONObject().put("condition", "idle").put("quiet_ms", 800).put("timeout_ms", 3500))
+                            .put("optional", true),
+                    )
+                    .put(
+                        JSONObject().put("id", "read_app_snapshot").put("tool", "ui_snapshot")
+                            .put("args", JSONObject().put("scope", "full"))
+                            .put("capture_as_final_snapshot", true)
+                            .put(
+                                "assertions",
+                                JSONObject().put("package_equals", canonicalPkg)
+                                    .put("blocking_overlay_false", true).put("no_login_wall", true),
+                            ),
+                    ),
+            )
+        return MacroContract.parseMacroSpec(rawSpec, isBlockedApp)
+    }
 
     fun listForBrain(): JSONObject {
         val items = JSONArray()
@@ -78,10 +162,34 @@ class MacroCatalog internal constructor(
                     .put("params", paramsObj).put("step_count", spec.steps.size),
             )
         }
+        if (hasGenericReadonlyPrepare()) {
+            items.put(
+                JSONObject()
+                    .put("id", GENERIC_READONLY_PREPARE_ID)
+                    .put("version", 1)
+                    .put("app", "任意已登记非黑名单应用")
+                    .put("expect_package", "")
+                    .put("description", "通用只读前置宏：唯一绑定已登记非黑名单应用，检查无系统拦截后拉起应用、等待前台并可选等待稳定，最后采集完整快照交回大脑（含遮挡与登录墙断言）；验证态按各 App 的 app_guides.verified 独立记账。")
+                    .put("readonly", true)
+                    .put("verified", "")
+                    .put("status", "candidate_unverified")
+                    .put(
+                        "params",
+                        JSONObject().put(
+                            "app",
+                            JSONObject().put("type", "string").put("required", true).put("min_length", 1).put("max_length", 96),
+                        ),
+                    )
+                    .put("step_count", 5),
+            )
+        }
         return JSONObject().put("count", items.length()).put("macros", items)
     }
 
-    private companion object {
+    internal companion object {
+        const val GENERIC_READONLY_PREPARE_ID = "app_readonly_prepare"
+        private const val SETTINGS_PACKAGE = "com.android.settings"
+
         fun loadFromAssets(context: Context): List<JSONObject> {
             val files = JSONObject(context.assets.open("skillpack/macros/index.json").readBytes().decodeToString()).getJSONArray("files")
             require(files.length() > 0) { "skillpack/macros/index.json files 不得为空" }

@@ -22,6 +22,7 @@
 - **充电胶囊/灵动岛是带文本的大 a11y 悬浮节点**，罩住屏幕上部——OCR 融合去重按「内容相同」判重，不能按「bbox 包含」判。
 
 - **vivo 安全中心撤销第三方无障碍**（2026-10-09，PA2553 / Android 16 实测）：探针开启后 1–9 秒内被 `com.vivo.safecenter` 改写 `enabled_accessibility_services` 移除（`dumpsys settings` 可见改写者），日志无原因。允许 i管家弹窗、`settings put`、放行受限设置、后台高耗电、锁卡片、加启动页、系统安装器安装、release 非调试签名 + 官方“解除限制”均无效。vivo 的 `dumpsys accessibility` 绑定列表也不列出已连接的第三方服务，当次记录以应用自报判断就绪，但不足以证明持续绑定。详见 [运行记录](https://github.com/MaginaLW/agent-for-mobile/blob/e1bae376217fc75b13094b2b04858ab93e692a29/docs/runs/2026-10-09-C1b-真机-vivo安全中心撤销无障碍.md)。
+- **OriginOS `com.vivo.appfilter` 跨应用启动拦截（PA2553，2026-12-06 实测）**：`dev.magina.gateway` 拉起 `网易云音乐`、`夸克`、`番茄免费小说`、`电子书` 时被系统 `com.vivo.appfilter` 弹窗拦截，网关与 `app_readonly_prepare` 正确返回 `handoff_required` / `[AWAIT_CONFIRM]` 且不绕过，须由现场用户在设备上单次放行后再复验，详见 [平板 21 应用真机验收](../../runs/2026-12-06-PA2553-平板21应用操控扩容真机验收.md)。
 
 ## 官方资料与客服咨询（2026-10-14–28，🔵 未新增设备实测）
 

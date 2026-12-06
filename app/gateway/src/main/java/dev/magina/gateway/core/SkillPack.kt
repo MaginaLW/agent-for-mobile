@@ -27,6 +27,7 @@ class SkillPack internal constructor(
         val postLaunchGuards: List<String>,
         val readonlyRules: List<String>,
         val preferApiFirst: List<String>,
+        val verified: String = "",
     )
 
     val deeplinks: List<DeepLink>
@@ -65,11 +66,17 @@ class SkillPack internal constructor(
         appGuides = appsJson.optJSONObject("app_guides")?.let { o ->
             o.keys().asSequence().associateWith { pkg ->
                 val g = o.getJSONObject(pkg)
+                val verified = g.optString("verified").trim().also {
+                    require(it.isEmpty() || (DATE_REGEX.matches(it) && runCatching { java.time.LocalDate.parse(it) }.isSuccess)) {
+                        "app_guides[$pkg] verified 格式非法：$it"
+                    }
+                }
                 AppGuide(
                     pkg, g.optString("app"),
                     stringList(g.optJSONArray("known_blockers")), stringList(g.optJSONArray("login_wall_keywords")),
                     stringList(g.optJSONArray("pre_guards")), stringList(g.optJSONArray("post_launch_guards")),
                     stringList(g.optJSONArray("readonly_rules")), stringList(g.optJSONArray("prefer_api_first")),
+                    verified,
                 )
             }
         }.orEmpty()
@@ -92,7 +99,8 @@ class SkillPack internal constructor(
                 .put("matched", true)
                 .put("aliases", aliasesJson())
                 .put("deeplinks", JSONArray(deeplinks.map { it.toJson() }))
-                .put("app_guides", JSONObject().apply { appGuides.forEach { (k, v) -> put(k, v.toJson()) } })
+                .put("app_guides", JSONObject().apply { appGuides.forEach { (k, v) -> put(k, v.toCompactIndexJson()) } })
+                .put("app_guides_mode", "index_only")
                 .put("unreliable_settings_actions", JSONArray(unreliableSettingsActions.map { it.toJson() }))
 
         val uriMatch = if ("://" in query) matchDeeplink(query) else null
@@ -139,13 +147,19 @@ class SkillPack internal constructor(
     private fun UnreliableSettingsAction.toJson() = JSONObject()
         .put("action", action).put("device_scope", deviceScope).put("fallback", fallback).put("verified", verified)
 
+    private fun AppGuide.toCompactIndexJson() = JSONObject()
+        .put("package", packageName).put("app", app)
+        .put("verified", verified).put("status", if (verified.isNotEmpty()) "verified" else "candidate_unverified")
+
     private fun AppGuide.toJson() = JSONObject()
         .put("package", packageName).put("app", app)
+        .put("verified", verified).put("status", if (verified.isNotEmpty()) "verified" else "candidate_unverified")
         .put("known_blockers", JSONArray(knownBlockers)).put("login_wall_keywords", JSONArray(loginWallKeywords))
         .put("pre_guards", JSONArray(preGuards)).put("post_launch_guards", JSONArray(postLaunchGuards))
         .put("readonly_rules", JSONArray(readonlyRules)).put("prefer_api_first", JSONArray(preferApiFirst))
 
     private companion object {
+        val DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
         fun loadAsset(context: Context, name: String): JSONObject =
             JSONObject(context.assets.open("skillpack/$name").readBytes().decodeToString())
         fun stringMap(obj: JSONObject): Map<String, String> = obj.keys().asSequence().associateWith { obj.getString(it) }

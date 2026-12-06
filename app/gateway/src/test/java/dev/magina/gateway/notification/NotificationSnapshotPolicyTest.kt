@@ -83,5 +83,33 @@ class NotificationSnapshotPolicyTest {
 
         val selfOnly = NotificationSnapshotPolicy.evaluate(NotificationAccessState.CONNECTED, listOf(records[0]), NotificationListQuery("dev.magina.gateway", 20), "dev.magina.gateway", isBlocked)
         assertEquals(0, selfOnly.getInt("count")); assertEquals(1, selfOnly.getInt("self_excluded_count"))
+
+        // 真实 safety.json 新增的 2FA / SteamGuard 禁区前缀同样在通知过滤与显式查询中被拦截
+        val cursor: java.io.File? = java.io.File(requireNotNull(System.getProperty("user.dir"))).absoluteFile
+        val safetyFile = generateSequence(cursor) { it.parentFile }
+            .flatMap { sequenceOf(java.io.File(it, "gateway/src/main/assets/skillpack/safety.json"), java.io.File(it, "app/gateway/src/main/assets/skillpack/safety.json")) }
+            .first(java.io.File::isFile)
+        val blockedArr = JSONObject(safetyFile.readText()).getJSONArray("blocked_app_prefixes")
+        val realPrefixes = (0 until blockedArr.length()).map { blockedArr.getString(it) }
+        val realBlocked: (String?) -> Boolean = { pkg -> pkg != null && realPrefixes.any(pkg::startsWith) }
+        for (pkg in listOf("com.google.android.apps.authenticator2", "com.valvesoftware.android.steam.community")) {
+            assertEquals("safety", expectErr(ErrorCode.E_BLOCKED) {
+                NotificationSnapshotPolicy.parseQuery(JSONObject().put("package", pkg), resolvePkg, realBlocked)
+            }.channel)
+        }
+        val filtered = NotificationSnapshotPolicy.evaluate(
+            NotificationAccessState.CONNECTED,
+            listOf(
+                raw("auth-1", "com.google.android.apps.authenticator2", 9001L, "验证码", "123456"),
+                raw("steam-1", "com.valvesoftware.android.steam.community", 9002L, "Steam Guard", "654321"),
+                raw("ok-1", "com.netease.cloudmusic", 9003L, "网易云音乐", "推荐歌单"),
+            ),
+            NotificationListQuery(null, 20),
+            "dev.magina.gateway",
+            realBlocked,
+        )
+        assertEquals(2, filtered.getInt("blocked_filtered_count"))
+        assertEquals(1, filtered.getInt("count"))
+        assertEquals("com.netease.cloudmusic", filtered.getJSONArray("notifications").getJSONObject(0).getString("package"))
     }
 }

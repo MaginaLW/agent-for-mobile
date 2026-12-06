@@ -31,28 +31,47 @@ class SkillPackTest {
     fun `manifest queries match apps aliases exactly and forbid QUERY_ALL_PACKAGES`() {
         val manifest = findFile("gateway/src/main/AndroidManifest.xml")
         val aliases = JSONObject(findFile("gateway/src/main/assets/skillpack/apps.json").readText()).getJSONObject("aliases")
-        val expectedPkgs = aliases.keys().asSequence().map(aliases::getString).toSet()
+        val aliasPkgList = aliases.keys().asSequence().map(aliases::getString).toList()
+        val expectedPkgs = aliasPkgList.toSet()
+        assertEquals("aliases 不得重复映射同一包名", expectedPkgs.size, aliasPkgList.size)
+        assertEquals(40, expectedPkgs.size)
         val ns = "http://schemas.android.com/apk/res/android"
         val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(manifest)
         val perms = (0 until doc.getElementsByTagName("uses-permission").length).map {
             doc.getElementsByTagName("uses-permission").item(it).attributes.getNamedItemNS(ns, "name").nodeValue
         }.toSet()
-        val queried = (0 until doc.getElementsByTagName("package").length).map {
+        val queriedList = (0 until doc.getElementsByTagName("package").length).map {
             doc.getElementsByTagName("package").item(it).attributes.getNamedItemNS(ns, "name").nodeValue
-        }.toSet()
+        }
+        val queried = queriedList.toSet()
+        assertEquals("AndroidManifest.xml <queries> 不得存在重复包名", queried.size, queriedList.size)
         assertFalse("android.permission.QUERY_ALL_PACKAGES" in perms)
         assertEquals(expectedPkgs, queried)
     }
 
     @Test
-    fun `safety asset blocks alipay, configures action_confirm_words, and outbound guard enforces blacklist`() {
+    fun `safety asset blocks alipay and high-risk credential or remote packages, configures action_confirm_words, and outbound guard enforces blacklist`() {
         val pack = loadPack()
         assertEquals("com.eg.android.AlipayGphone", pack.appAliases["支付宝"])
         assertTrue(pack.isBlockedApp("com.eg.android.AlipayGphone"))
         assertTrue(pack.actionConfirmWords.containsAll(listOf("确认", "确定", "提交", "下单")))
 
-        val err = runCatching { ensureTargetPackageAllowed("com.eg.android.AlipayGphone", pack::isBlockedApp) }.exceptionOrNull() as? GatewayError
-        assertEquals(ErrorCode.E_BLOCKED, err?.code)
+        val newlyBlocked = listOf(
+            "com.google.android.apps.authenticator2",
+            "com.v2ray.ang",
+            "com.netease.uuremote",
+            "com.vivo.remotecontrol",
+            "com.valvesoftware.android.steam.community",
+        )
+        for (pkg in listOf("com.eg.android.AlipayGphone") + newlyBlocked) {
+            assertTrue("黑名单必须拦截 $pkg", pack.isBlockedApp(pkg))
+            val err = runCatching { ensureTargetPackageAllowed(pkg, pack::isBlockedApp) }.exceptionOrNull() as? GatewayError
+            assertEquals(ErrorCode.E_BLOCKED, err?.code)
+        }
+        for (pkg in newlyBlocked) {
+            assertFalse("高危禁区不得登记 aliases：$pkg", pkg in pack.appAliases.values)
+            assertFalse("高危禁区不得登记 app_guides：$pkg", pkg in pack.appGuides)
+        }
         ensureTargetPackageAllowed("com.xingin.xhs", pack::isBlockedApp)
     }
 
@@ -78,15 +97,57 @@ class SkillPackTest {
         assertEquals("taobao://", pack.matchDeeplink("taobao://home")?.prefix)
         assertNull(pack.matchDeeplink("https://example.invalid/path"))
 
+        val verifiedTabletPkgs = setOf(
+            "com.youku.phone", "air.tv.douyu.android", "com.android.chrome", "com.bbk.appstore",
+            "com.google.android.youtube", "com.android.vending", "com.reddit.frontpage",
+            "com.github.android", "com.twitter.android", "com.midea.ai.appliances",
+        )
+        val unverifiedTabletPkgs = setOf(
+            "com.netease.cloudmusic", "com.quark.browser", "com.dragon.read", "com.chaozh.iReader",
+            "com.phoenix.read", "com.vivo.vhome", "com.vivo.translator",
+            "com.google.android.googlequicksearchbox", "com.google.android.apps.maps",
+            "com.autonavi.minimap", "com.ss.android.ugc.trill",
+        )
+        assertEquals(10, verifiedTabletPkgs.size)
+        assertEquals(11, unverifiedTabletPkgs.size)
+        val newTabletPkgs = verifiedTabletPkgs + unverifiedTabletPkgs
+        assertEquals(21, newTabletPkgs.size)
         val expectedGuides = setOf(
             "com.xingin.xhs", "com.jingdong.app.mall", "com.taobao.taobao", "com.android.settings",
             "com.vivo.gallery", "tv.danmaku.bili", "com.android.BBKClock", "com.bbk.calendar",
             "com.android.notes", "com.android.filemanager", "com.android.bbkcalculator", "com.vivo.weather",
             "com.android.bbksoundrecorder", "com.vivo.browser", "com.android.bbkmusic", "com.ss.android.ugc.aweme",
-        )
+        ) + newTabletPkgs
         assertTrue(pack.appGuides.keys.containsAll(expectedGuides))
-        for (ex in listOf("快手", "知乎", "微博")) assertFalse(ex in pack.appAliases)
-        for (exPkg in listOf("com.smile.gifmaker", "com.kuaishou.nebula", "com.zhihu.android", "com.sina.weibo", "com.ss.android.ugc.trill")) {
+        assertTrue(registered.containsAll(newTabletPkgs))
+        for (aliasKey in pack.appAliases.keys) {
+            assertFalse("别名不得遮蔽任何已登记包名：$aliasKey", aliasKey in registered)
+        }
+        // 非法日历日期（如 2026-02-31）必须在装配期被拒绝
+        val badAppsJson = JSONObject(findFile("gateway/src/main/assets/skillpack/apps.json").readText())
+        badAppsJson.getJSONObject("app_guides").getJSONObject("com.netease.cloudmusic").put("verified", "2026-02-31")
+        assertTrue(runCatching {
+            SkillPack(
+                badAppsJson,
+                JSONObject(findFile("gateway/src/main/assets/skillpack/deeplinks.json").readText()),
+                JSONObject(findFile("gateway/src/main/assets/skillpack/safety.json").readText()),
+            )
+        }.exceptionOrNull() is IllegalArgumentException)
+        for (pkg in verifiedTabletPkgs) {
+            assertEquals("PA2553 实测通过的平板 App 须标记 2026-12-06：$pkg", "2026-12-06", pack.appGuides.getValue(pkg).verified)
+        }
+        for (pkg in unverifiedTabletPkgs) {
+            assertEquals("尚未真机闭环的平板 App verified 必须保持为空：$pkg", "", pack.appGuides.getValue(pkg).verified)
+        }
+        for (ex in listOf("快手", "知乎", "微博", "拼多多", "闲鱼", "美团", "淘宝闪购", "QQ", "Telegram", "WhatsApp", "Gmail", "相机", "联系人")) {
+            assertFalse(ex in pack.appAliases)
+        }
+        for (exPkg in listOf(
+            "com.smile.gifmaker", "com.kuaishou.nebula", "com.zhihu.android", "com.sina.weibo",
+            "com.xunmeng.pinduoduo", "com.taobao.idlefish", "com.sankuai.meituan", "me.ele",
+            "com.tencent.mobileqq", "org.telegram.messenger", "com.whatsapp", "com.google.android.gm",
+            "com.android.camera", "com.android.contacts",
+        )) {
             assertFalse(exPkg in registered || exPkg in pack.appGuides)
         }
         val dy = pack.appGuides.getValue("com.ss.android.ugc.aweme")
@@ -102,6 +163,9 @@ class SkillPackTest {
 
         val all = pack.lookupForBrain(null)
         assertTrue(all.getBoolean("matched") && all.getJSONArray("deeplinks").length() >= 7 && !all.toString().contains("\"token\""))
+        assertEquals("index_only", all.getString("app_guides_mode"))
+        assertFalse("空查询必须返回紧凑索引，不得包含 readonly_rules", all.toString().contains("\"readonly_rules\""))
+        assertTrue("空查询应保持紧凑体积：实际 ${all.toString().length}", all.toString().length < 8192)
         for ((query, pkg) in listOf(
             "com.taobao.taobao" to "com.taobao.taobao", "小红书" to "com.xingin.xhs", "哔哩哔哩" to "tv.danmaku.bili",
             "相册" to "com.vivo.gallery", "闹钟时钟" to "com.android.BBKClock", "天气" to "com.vivo.weather",
@@ -110,6 +174,17 @@ class SkillPackTest {
             val res = pack.lookupForBrain(query)
             assertTrue(res.getBoolean("matched") && !res.getBoolean("blocked") && res.getString("package") == pkg)
         }
+        val netease = pack.lookupForBrain("网易云音乐")
+        assertTrue(netease.getBoolean("matched") && !netease.getBoolean("blocked"))
+        assertEquals("com.netease.cloudmusic", netease.getString("package"))
+        assertEquals("", netease.getJSONObject("app_guide").getString("verified"))
+        assertEquals("candidate_unverified", netease.getJSONObject("app_guide").getString("status"))
+        assertTrue(netease.getJSONObject("app_guide").getJSONArray("readonly_rules").length() >= 1)
+        val youku = pack.lookupForBrain("优酷视频")
+        assertTrue(youku.getBoolean("matched") && !youku.getBoolean("blocked"))
+        assertEquals("com.youku.phone", youku.getString("package"))
+        assertEquals("2026-12-06", youku.getJSONObject("app_guide").getString("verified"))
+        assertEquals("verified", youku.getJSONObject("app_guide").getString("status"))
         val alipay = pack.lookupForBrain("支付宝")
         assertTrue(alipay.getBoolean("matched") && alipay.getBoolean("blocked") && alipay.getString("package") == "com.eg.android.AlipayGphone")
         val unknown = pack.lookupForBrain("不存在的应用")

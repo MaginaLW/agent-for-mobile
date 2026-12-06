@@ -13,7 +13,12 @@
   "send_words": ["发送", "发布", "发表", "评论", "回复"],
   "blocked_app_prefixes": [
     "com.icbc", "com.ccb", "com.chinamworld", "cmb.pb", "com.bankcomm",
-    "com.unionpay", "com.eg.android.AlipayGphone"
+    "com.unionpay", "com.eg.android.AlipayGphone",
+    "com.google.android.apps.authenticator2",
+    "com.v2ray.ang",
+    "com.netease.uuremote",
+    "com.vivo.remotecontrol",
+    "com.valvesoftware.android.steam.community"
   ],
   "sensitive_targets": []
 }
