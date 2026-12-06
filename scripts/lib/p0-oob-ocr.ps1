@@ -1,25 +1,6 @@
 ﻿<#
-带外 OCR：把一张 PNG 读成「词 + 位置」列表。
-
-**为什么是 Windows PowerShell 5.1 而不是 pwsh 7**：这里用的是系统自带的
-`Windows.Media.Ocr`，走 WinRT 投影。5.1 自带投影，7 没有（要额外的 CsWinRT 互操作程序集）。
-所以本册**由 pwsh 7 侧 `powershell.exe -File` 拉起**，不要直接 dot-source 进 runner。
-
-**为什么不用网关的 OCR**：Deny 腿要的是一条**不来自被测组件**的独立证据。网关的 OCR 与
-安全门同进程，用它等于让被测组件给自己作证——那正是 2026-08-01 Deny 腿假通过要补的窟窿。
-系统 OCR 与 adb 截屏都在 PC 侧，与手机上的网关没有任何共享状态。
-
-输出：每个词一行 `text|x|y|width|height`（设备像素，与 `screencap` 的原生分辨率同一坐标系）。
-退出码：0=识别完成（**零个词也算完成**，由调用方判断"读不出来"）；2=本机没有可用 OCR 引擎；
-1=其它失败。**任何一种失败都不许静默回空**——空结果与"没读到"在调用方看来必须能分开。
-
-**输出是"词"不是"整行"，而 marker 会被切开。** 实测 `P0ALLOW-1D97824FD778` 被切成
-`POALLOW-` / `1` / `D97824FD778` 三个词（还带 O→0 误识）。所以调用方必须先按行把词拼起来
-再匹配，且必须走仓库既有的 marker 归一（大写 + 去符号 + O→0），不能拿单个词去 contains。
-
-**本文件必须以 UTF-8 BOM 落盘。** Windows PowerShell 5.1 没有 BOM 时按 ANSI 读，中文注释与
-字符串会乱码成解析错误——而 pwsh 7 侧的 AST 检查看不出来（它按 UTF-8 读，一切正常）。
-2026-08-02 实锤：文件"语法可解析"却一执行就整片报错。同 .cmd 按 OEM 代码页读那条坑。
+带外 OCR（Windows PowerShell 5.1 独立进程，必须以 UTF-8 BOM 落盘）。
+输出每词一行 `text|x|y|width|height`；退出码 0=完成 / 2=无可用 OCR 引擎 / 1=其他错误。
 #>
 param(
     [Parameter(Mandatory)][string]$Path
