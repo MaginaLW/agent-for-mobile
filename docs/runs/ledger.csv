@@ -362,3 +362,4 @@ time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,d
 2026-12-06T23:05:31,wave5-amap,1,codex,,1,60270,198,39296,0,,23,success,01a24be3-374f-72c0-9b63-25f62287920f,20261206-230504-wave5-amap-gateway-codex-leg1.jsonl,executor=gateway,
 2026-12-06T23:06:12,wave5-netease,1,codex,,1,47581,182,31232,0,,20,fail,01a24be3-dfd4-7542-adca-abf1713d2ca6,20261206-230548-wave5-netease-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
 2026-12-06T23:06:53,wave5-ireader,1,codex,,1,51059,207,31232,0,,24,success,01a24be4-74c3-70a3-adbe-f4dfaa395f3a,20261206-230626-wave5-ireader-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T23:33:25,wave6-netease,1,codex,,1,56500,197,39296,0,,25,success,01a24bfc-b7a8-72a1-bdb1-2279e933ce48,20261206-233256-wave6-netease-gateway-codex-leg1.jsonl,executor=gateway,

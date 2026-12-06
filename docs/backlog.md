@@ -7,7 +7,7 @@
 
 > 阶段 9A / 9B / 9C 全部真机实测与交付项已通过 [PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99) 合入 `main`（详见第 2 节索引）；以下为按需远期规划，防过度建设。
 
-- **平板 21 App 操控扩容后续补验（[PR #105](https://github.com/MaginaLW/agent-for-mobile/pull/105) `bb44b79` + [PR #107](https://github.com/MaginaLW/agent-for-mobile/pull/107) `c1f9efc` + [PR #108](https://github.com/MaginaLW/agent-for-mobile/pull/108) `919e1d8` 已合入 `main`，Wave 5 位于 `codex/tablet-final-3-apps-verify`）**：首批 10/21（`bb44b79`）、Wave 3（`c1f9efc`，累计 13/21）与 Wave 4（`919e1d8`，累计 18/21）已合入 `main`；Wave 5 单 App 隔离补验再转正 2 项（`高德地图`/`电子书`），累计 **20/21** 在 PA2553 转正 `2026-12-06`；仅余 **1/21** 维持 `verified: ""` 待按需补验：`网易云音乐`（`com.netease.cloudmusic`，`com.vivo.appfilter` 跨应用拉起拦截 `SYSTEM_BLOCKER`，待现场单次放行后复验），详见 [12-06 平板 21 应用扩容验收](runs/2026-12-06-PA2553-平板21应用操控扩容真机验收.md)、[12-06 剩余 11 应用补验](runs/2026-12-06-PA2553-平板剩余11应用单应用补验.md)、[12-06 剩余 8 应用补验](runs/2026-12-06-PA2553-平板剩余8应用单应用补验.md) 与 [12-06 最后 3 应用补验](runs/2026-12-06-PA2553-平板最后3应用单应用补验.md)。
+- **平板 21 App 操控扩容闭环交付（[PR #105](https://github.com/MaginaLW/agent-for-mobile/pull/105) `bb44b79` + [PR #107](https://github.com/MaginaLW/agent-for-mobile/pull/107) `c1f9efc` + [PR #108](https://github.com/MaginaLW/agent-for-mobile/pull/108) `919e1d8` + [PR #109](https://github.com/MaginaLW/agent-for-mobile/pull/109) `d79b592` 已合入 `main`，Wave 6 位于 `codex/tablet-final-netease-verify`）**：首批 10/21（`bb44b79`）、Wave 3（`c1f9efc`，累计 13/21）、Wave 4（`919e1d8`，累计 18/21）与 Wave 5（`d79b592`，`高德地图`/`电子书`，累计 20/21）已合入 `main`；Wave 6 单 App 隔离补验完成最终项 `网易云音乐`（`com.netease.cloudmusic`），**21/21 新增非强隐私平板 App 全部在 PA2553 真机转正 `2026-12-06`**（仅 `jd_readonly_prepare` 与通用准备宏 `app_readonly_prepare` 维持 `verified: ""`），详见 [12-06 平板 21 应用扩容验收](runs/2026-12-06-PA2553-平板21应用操控扩容真机验收.md)、[12-06 剩余 11 应用补验](runs/2026-12-06-PA2553-平板剩余11应用单应用补验.md)、[12-06 剩余 8 应用补验](runs/2026-12-06-PA2553-平板剩余8应用单应用补验.md)、[12-06 最后 3 应用补验](runs/2026-12-06-PA2553-平板最后3应用单应用补验.md) 与 [12-06 网易云音乐最终项补验](runs/2026-12-06-PA2553-平板网易云音乐最终项单应用补验.md)。
 - **阶段 10（按需远期）**：仅在出现明确日常刚需时再排期：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace → 离线宏草案脚本（仅出 `verified: ""` 草案经人审转正，不录批准动作）、Tailscale 跨网只读接入评估。
 
 ---
@@ -16,6 +16,7 @@
 
 | 阶段 / PR | 核心交付与真机结论 | 记录 |
 |---|---|---|
+| 平板 21 应用操控扩容 Wave 5 补验（[PR #109](https://github.com/MaginaLW/agent-for-mobile/pull/109)，merge `d79b592`） | 单 App 隔离补验再转正 `高德地图`/`电子书` 2 项，累计 **20/21** 在 PA2553 转正 `2026-12-06` 并合入 `main`（最终 1/21 `网易云音乐` 留待 Wave 6） | [12-06 最后 3 应用补验](runs/2026-12-06-PA2553-平板最后3应用单应用补验.md) |
 | 平板 21 应用操控扩容 Wave 4 补验（[PR #108](https://github.com/MaginaLW/agent-for-mobile/pull/108)，merge `919e1d8`） | 单 App 隔离补验再转正 `夸克`/`番茄免费小说`/`翻译机`/`红果免费短剧`/`智慧生活` 5 项，累计 **18/21** 在 PA2553 转正 `2026-12-06` 并合入 `main` | [12-06 剩余 8 应用补验](runs/2026-12-06-PA2553-平板剩余8应用单应用补验.md) |
 | 平板 21 应用操控扩容 Wave 3 补验（[PR #107](https://github.com/MaginaLW/agent-for-mobile/pull/107)，merge `c1f9efc`） | 单 App 隔离补验再转正 `Google`/`Google地图`/`TikTok` 3 项，累计 **13/21** 在 PA2553 转正 `2026-12-06` 并合入 `main` | [12-06 剩余 11 应用补验](runs/2026-12-06-PA2553-平板剩余11应用单应用补验.md) |
 | 平板 21 应用操控扩容首批转正（[PR #105](https://github.com/MaginaLW/agent-for-mobile/pull/105)，merge `bb44b79`） | 40 项 aliases/`<queries>` 1:1 对齐、5 项高危禁区硬拦截、`app_readonly_prepare` 通用宏与 `-App`/`-Goal`/`-AppMode` 参数化派单合入 `main`，PA2553 首批 10/21 平板 App 转正 `2026-12-06` | [12-06 平板 21 应用扩容验收](runs/2026-12-06-PA2553-平板21应用操控扩容真机验收.md) |
