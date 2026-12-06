@@ -102,15 +102,14 @@ class SkillPackTest {
             "com.google.android.youtube", "com.android.vending", "com.reddit.frontpage",
             "com.github.android", "com.twitter.android", "com.midea.ai.appliances",
             "com.google.android.googlequicksearchbox", "com.google.android.apps.maps",
-            "com.ss.android.ugc.trill",
+            "com.ss.android.ugc.trill", "com.quark.browser", "com.dragon.read",
+            "com.vivo.translator", "com.phoenix.read", "com.vivo.vhome",
         )
         val unverifiedTabletPkgs = setOf(
-            "com.netease.cloudmusic", "com.quark.browser", "com.dragon.read", "com.chaozh.iReader",
-            "com.phoenix.read", "com.vivo.vhome", "com.vivo.translator",
-            "com.autonavi.minimap",
+            "com.autonavi.minimap", "com.netease.cloudmusic", "com.chaozh.iReader",
         )
-        assertEquals(13, verifiedTabletPkgs.size)
-        assertEquals(8, unverifiedTabletPkgs.size)
+        assertEquals(18, verifiedTabletPkgs.size)
+        assertEquals(3, unverifiedTabletPkgs.size)
         val newTabletPkgs = verifiedTabletPkgs + unverifiedTabletPkgs
         assertEquals(21, newTabletPkgs.size)
         val expectedGuides = setOf(
@@ -191,6 +190,11 @@ class SkillPackTest {
         assertEquals("com.ss.android.ugc.trill", tiktok.getString("package"))
         assertEquals("2026-12-06", tiktok.getJSONObject("app_guide").getString("verified"))
         assertEquals("verified", tiktok.getJSONObject("app_guide").getString("status"))
+        val vhome = pack.lookupForBrain("智慧生活")
+        assertTrue(vhome.getBoolean("matched") && !vhome.getBoolean("blocked"))
+        assertEquals("com.vivo.vhome", vhome.getString("package"))
+        assertEquals("2026-12-06", vhome.getJSONObject("app_guide").getString("verified"))
+        assertEquals("verified", vhome.getJSONObject("app_guide").getString("status"))
         val alipay = pack.lookupForBrain("支付宝")
         assertTrue(alipay.getBoolean("matched") && alipay.getBoolean("blocked") && alipay.getString("package") == "com.eg.android.AlipayGphone")
         val unknown = pack.lookupForBrain("不存在的应用")
