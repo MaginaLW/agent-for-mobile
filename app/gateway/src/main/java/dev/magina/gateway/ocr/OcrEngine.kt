@@ -67,14 +67,38 @@ object OcrEngine {
      * 增益，保留原图结果做兜底）。两遍都是同一张位图的独立 ML Kit 调用，互不影响彼此结果。
      */
     fun recognize(bmp: Bitmap, minConf: Float = MIN_CONF): List<OcrLine> {
-        val base = recognizeOnce(bmp, minConf)
-        val enhanced = recognizeOnce(contrastEnhanced(bmp), minConf)
+        val base = recognizePass(bmp, minConf, enhanced = false)
+        val enhanced = recognizePass(bmp, minConf, enhanced = true)
         return mergeByBestConfidence(base, enhanced)
     }
 
-    private fun recognizeOnce(bmp: Bitmap, minConf: Float): List<OcrLine> {
+    /**
+     * 单通道 OCR（[enhanced]=false 跑原图，[enhanced]=true 跑灰度伽马对比度增强图）。
+     * 将临时增强位图的回收绑定到 ML Kit `Task` 完成回调，彻底避免超时或中断等待期间 UAF。
+     */
+    fun recognizePass(bmp: Bitmap, minConf: Float = MIN_CONF, enhanced: Boolean = false): List<OcrLine> {
+        if (!enhanced) return recognizeOnce(bmp, minConf, ownedRecycleTarget = null)
+        val enhancedBmp = contrastEnhanced(bmp)
+        return recognizeOnce(
+            enhancedBmp,
+            minConf,
+            ownedRecycleTarget = enhancedBmp.takeIf { it !== bmp },
+        )
+    }
+
+    private fun recognizeOnce(
+        bmp: Bitmap,
+        minConf: Float,
+        ownedRecycleTarget: Bitmap? = null,
+    ): List<OcrLine> {
         val fut = CompletableFuture<List<OcrLine>>()
-        client.process(InputImage.fromBitmap(bmp, 0))
+        val task = try {
+            client.process(InputImage.fromBitmap(bmp, 0))
+        } catch (t: Throwable) {
+            if (ownedRecycleTarget != null && !ownedRecycleTarget.isRecycled) ownedRecycleTarget.recycle()
+            throw t
+        }
+        task
             .addOnSuccessListener { text ->
                 val out = ArrayList<OcrLine>()
                 for (block in text.textBlocks) for (line in block.lines) {
@@ -86,6 +110,11 @@ object OcrEngine {
                 fut.complete(out)
             }
             .addOnFailureListener { fut.completeExceptionally(it) }
+            .addOnCompleteListener {
+                if (ownedRecycleTarget != null && !ownedRecycleTarget.isRecycled) {
+                    ownedRecycleTarget.recycle()
+                }
+            }
         return try {
             fut.get(10, TimeUnit.SECONDS)
         } catch (e: ExecutionException) {

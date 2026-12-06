@@ -6,7 +6,7 @@
 > **验证状态说明**：
 > - 显式 `-Serial` 与独立 `-LocalPort 18848` 已于 2026-12-05 在 PA2553 USB 真机完成只读冒烟验证（`bootstrap-gateway` + `run-daily-readonly -Tasks settings` 全绿，[12-05 验收记录](../runs/2026-12-05-PA2553-阶段9A与9B真机验收.md#6-阶段-9c-显式--serial-与独立--localport-18848-只读冒烟)）；
 > - 2026-12-06 已在 PA2553 真机完成无线 ADB 四项核心验收（[12-06 验收记录](../runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md#1-阶段-9cpa2553-无线-adb-真机验收44-pass)）：无线连接与 USB 共存、`bootstrap-gateway` 无 `-Serial` 立即 fail-fast（`multiple_devices`）、显式无线 `-Serial` + `-LocalPort 18848` 跑通 `settings`（`20s success`，零 IP 泄漏且配置维持 `8848`），以及 `adb disconnect` 后立即 fail-closed（`device_unavailable`）；
-> - 无线调试在设备长时休眠后的重连稳定性维持按需后续观测。
+> - 2026-12-06 已完成约 7 小时夜间休眠实测：休眠后原无线端口返回连接拒绝（`10061`），Windows 宿主机 `adb mdns check` 返回 `mdns daemon unavailable`，重开开关并读取最新 `<IP>:<端口>` 后免重新配对一次 `adb connect` 恢复并跑通纯无线 APK 覆盖安装与微信 `send-text`（[单通道 OCR 与纯无线复测验收](../runs/2026-12-06-PA2553-输入栏OCR单通道与2x读回修复验收.md)）。
 
 ## 架构边界：为什么网关 `McpServer` 仍只绑定设备回环 `127.0.0.1:8848`
 
@@ -94,4 +94,5 @@ Android 无线调试端口会在以下场景发生变化：关闭并重开无线
    ```
 
    - 若出现旧条目与新条目并存导致多机冲突，先 `adb disconnect` 移除旧的失效无线地址，或重新以最新 `-Serial` 发起派单。
+   - **长时休眠与 Windows mDNS 实测补充（2026-12-06）**：PA2553 经历约 7 小时夜间休眠后，原无线端返回连接拒绝（`10061`），且 Windows 宿主机 `adb mdns check` 返回 `ERROR: mdns daemon unavailable` 无法自动发现新端口；重开开关并读取当前界面显示的最新 `<IP>:<端口>` 后，因信任公钥仍在设备列表内，直接 `adb connect <NEW_IP>:<NEW_PORT>` 即可免重新配对恢复连接（[单通道 OCR 与纯无线复测验收](../runs/2026-12-06-PA2553-输入栏OCR单通道与2x读回修复验收.md)）。
    - **不可跨单自动重试危险操作**：若在微信受控发送等危险动作期间发生无线断连（`mcp-transport-failure` / `in-flight-tool-interrupted`），结果视为未知，严禁自动重发，必须由现场人在手机上核对实际状态。

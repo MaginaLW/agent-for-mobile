@@ -291,7 +291,8 @@ object UiTools {
         // 宁可读一条更宽的带，也不要把读回这条唯一的落框证据整个丢掉。
         val usableBounds = b.width() >= 32 && b.height() >= 32
         val readback = ocrReadbackWithRetry(text) {
-            if (usableBounds) a11y.ocrReadRegion(b) else a11y.ocrReadInputBarRegion().text
+            if (usableBounds) a11y.ocrReadRegion(b, expected = text)
+            else a11y.ocrReadInputBarRegion(expected = text).text
         }
         return result("$channel+ocr", true, readback.text, verified = readback.verified)
             .also { json ->
@@ -335,7 +336,7 @@ object UiTools {
             if (got != null) {
                 last = got
                 error = null
-                if (OcrEngine.norm(got).contains(wanted)) return OcrReadback(got, true, null)
+                if (wanted.isNotEmpty() && OcrEngine.norm(got).contains(wanted)) return OcrReadback(got, true, null)
             }
             // 间隔取 900ms：截图连发会触发 OriginOS 节流（软/硬两种形态，knowledge），
             // 而宏刚跑完就已经连做过多次 forceFreshVision，这里必须给足冷却。
@@ -370,13 +371,13 @@ object UiTools {
         // 有 OCR ref 时读它的 bounds；无 ref 时优先用提交后新鲜解析的光标锚点几何精确裁剪，
         // 单窗全树空（IME-only 降级链）无可用 bounds 时退到锚定截图底边的输入栏带读回——
         // 降级链不允许"无读回即成链"。
-        val preferredBounds = if (target == null) focusedInputSnapshot(a11y).bounds else null
         var geometry: GatewayA11yService.InputBarReadback? = null
         val readback = ocrReadbackWithRetry(text) {
             if (target != null) {
-                a11y.ocrReadRegion(target.bounds)
+                a11y.ocrReadRegion(target.bounds, expected = text)
             } else {
-                a11y.ocrReadInputBarRegion(preferredBounds).also { geometry = it }.text
+                val freshBounds = focusedInputSnapshot(a11y).bounds
+                a11y.ocrReadInputBarRegion(freshBounds, expected = text).also { geometry = it }.text
             }
         }
         return result("ime_commit_ocr", true, readback.text, readback.verified).also { json ->
@@ -389,7 +390,8 @@ object UiTools {
                             " src=${g.regionSource}" +
                             " shot=${g.screenWidth}x${g.screenHeight}" +
                             " metrics=${g.metricsWidth}x${g.metricsHeight}" +
-                            " inset=${g.bottomInset}",
+                            " inset=${g.bottomInset}" +
+                            g.pass?.let { " pass=$it" }.orEmpty(),
                     )
                 }
                 readback.error?.let { add("读回异常=$it") }

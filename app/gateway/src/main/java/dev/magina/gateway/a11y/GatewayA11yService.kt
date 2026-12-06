@@ -1466,12 +1466,17 @@ class GatewayA11yService : AccessibilityService() {
         val metricsHeight: Int,
         val bottomInset: Int,
         val regionSource: String = "bottom_band",
+        val pass: String? = null,
     )
 
-    fun ocrReadRegion(bounds: Rect): String? = ocrCoordinator.ocrReadRegion(bounds)
+    fun ocrReadRegion(bounds: Rect, expected: String? = null): String? =
+        ocrCoordinator.ocrReadRegion(bounds, expected)
 
-    internal fun ocrReadInputBarRegion(preferredBounds: Rect? = null): InputBarReadback =
-        ocrCoordinator.ocrReadInputBarRegion(preferredBounds)
+    internal fun ocrReadInputBarRegion(
+        preferredBounds: Rect? = null,
+        expected: String? = null,
+    ): InputBarReadback =
+        ocrCoordinator.ocrReadInputBarRegion(preferredBounds, expected)
 
     fun screenshotPngBase64(region: Rect?): JSONObject = ocrCoordinator.screenshotPngBase64(region)
 }
