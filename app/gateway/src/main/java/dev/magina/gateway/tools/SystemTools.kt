@@ -20,13 +20,8 @@ import dev.magina.gateway.a11y.GatewayA11yService
 import dev.magina.gateway.core.ErrorCode
 import dev.magina.gateway.core.GatewayError
 import dev.magina.gateway.core.ensureTargetPackageAllowed
-import dev.magina.gateway.ime.EditorOriginResult
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 /** L1 系统通道（无特权 API 子集）。 */
 object SystemTools {
@@ -130,36 +125,10 @@ object SystemTools {
 
     fun foregroundApp(): JSONObject = GatewayA11yService.require().foregroundDiagnostics()
 
-    fun keyboardState(
-        probeEditorOrigin: Boolean = false,
-        probeEditorBounds: Boolean = false,
-        probeCursorAnchor: Boolean = false,
-    ): JSONObject {
-        if (listOf(probeEditorOrigin, probeEditorBounds, probeCursorAnchor).count { it } > 1) {
-            throw GatewayError(ErrorCode.E_INVALID_ARG, "原点、四边与光标锚点诊断请分次查询")
-        }
+    fun keyboardState(probeCursorAnchor: Boolean = false): JSONObject {
         val service = GatewayA11yService.require()
         val state = service.keyboardState()
-        if (probeCursorAnchor) return readCursorAnchor(service, state)
-        if (probeEditorBounds) return state.put("ime_editor_bounds", JSONObject.NULL).put("ime_editor_bounds_reason", "unsupported")
-        if (probeEditorOrigin) return state.put("ime_editor_origin", JSONObject.NULL).put("ime_editor_origin_reason", "unsupported")
-        return state
-    }
-
-    // 暂留供 Wave-1 未改动 ime/EditorOriginDiagnosticTest 编译兼容；Wave-2 随 ToolCatalog/GatewayIme 同步移除。
-    internal fun finishEditorOriginRead(
-        state: JSONObject, request: CompletableFuture<EditorOriginResult>, sessionId: String, stillCurrent: () -> Boolean,
-    ): JSONObject {
-        fun noOrigin(r: EditorOriginResult.Unavailable) =
-            state.put("ime_editor_origin", JSONObject.NULL).put("ime_editor_origin_reason", r.name.lowercase())
-        val result = try { request.get(2, TimeUnit.SECONDS) }
-        catch (_: TimeoutException) { request.cancel(false); EditorOriginResult.Unavailable.TIMEOUT }
-        catch (_: ExecutionException) { EditorOriginResult.Unavailable.REQUEST_FAILED }
-        return when (result) {
-            is EditorOriginResult.Unavailable -> noOrigin(result)
-            is EditorOriginResult.Available -> if (!stillCurrent()) noOrigin(EditorOriginResult.Unavailable.CONTEXT_CHANGED)
-            else state.put("ime_editor_origin", JSONObject().put("session_id", sessionId).put("x", result.point.x.toDouble()).put("y", result.point.y.toDouble()))
-        }
+        return if (probeCursorAnchor) readCursorAnchor(service, state) else state
     }
 
     fun appLaunch(nameOrPackage: String): JSONObject {

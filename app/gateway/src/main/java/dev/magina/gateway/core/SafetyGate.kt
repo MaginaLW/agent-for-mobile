@@ -215,7 +215,6 @@ class SafetyGate(
     private val onExecutionFailure: (Throwable) -> Unit,
     private val afterConfirmationAllowed: (String, JSONObject, SafetyContext) -> Unit = { _, _, _ -> },
     private val afterExecutionSuccess: (String, SafetyContext) -> Unit = { _, _ -> },
-    private val onStaleAfterApproval: (String, SafetyContext) -> Unit = { _, _ -> },
     private val semanticIntent: SemanticIntentConfig? = null,
 ) {
     fun <T> execute(toolName: String, level: Level, args: JSONObject, executor: (JSONObject, SafetyContext) -> T): T {
@@ -227,14 +226,11 @@ class SafetyGate(
         val validatedCtx = when (decision) {
             SafetyDecision.Allowed -> initCtx
             is SafetyDecision.Blocked -> throw GatewayError(decision.code, decision.reason)
-            is SafetyDecision.ConfirmationRequired -> try {
+            is SafetyDecision.ConfirmationRequired -> {
                 val cfg = semanticIntent
                 val intent = cfg?.let { buildIntent(toolName, decision, initCtx, it.intentIdGenerator(), it.clock()) }
                 if (cfg != null && intent != null) executeSemantic(toolName, level, args, frozen, initFp, initCtx, decision, intent, cfg)
                 else executeStrict(toolName, level, args, frozen, initFp, initCtx, decision)
-            } catch (e: GatewayError) {
-                if (e.code == ErrorCode.E_STALE_REF) runCatching { onStaleAfterApproval(toolName, initCtx) }
-                throw e
             }
         }
 

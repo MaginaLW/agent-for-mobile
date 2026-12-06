@@ -51,7 +51,7 @@ class CursorAnchorDiagnosticTest {
         override var sdkInt: Int = 35,
         var session: ImeSessionIdentity? = ImeSessionIdentity("ime|0123456789abcdef01234567", "com.tencent.mm", true, 7L),
         var contract: ImeEditorContract? = ImeEditorContract(
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0x04, 0, null, 0x7f090042, true, false, true,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0x04, 0, null, 0x7f090042,
         ),
         var foregroundPackage: String = "com.tencent.mm",
         var gatewayImeSelected: Boolean = true,

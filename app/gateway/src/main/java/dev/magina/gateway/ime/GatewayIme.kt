@@ -1,9 +1,6 @@
 package dev.magina.gateway.ime
 
 import android.annotation.SuppressLint
-import android.graphics.Matrix
-import android.graphics.PointF
-import android.graphics.RectF
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.SystemClock
@@ -14,7 +11,6 @@ import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
-import androidx.annotation.RequiresApi
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
@@ -155,12 +151,6 @@ internal fun isPasswordInputType(inputType: Int): Boolean =
         InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
     )
 
-private fun readAutofillIdMeta(info: EditorInfo): Pair<Boolean?, Boolean?> {
-    if (Build.VERSION.SDK_INT < 36) return null to null
-    val id = runCatching { EditorInfo::class.java.getMethod("getAutofillId").invoke(info) }.getOrNull() ?: return false to null
-    return true to runCatching { id.javaClass.getMethod("isVirtual").invoke(id) as? Boolean }.getOrNull()
-}
-
 internal class ImeSessionIdGenerator {
     private val gen = AtomicLong()
     fun next(packageName: String?, fieldId: Int, fieldName: String?, inputType: Int, imeOptions: Int): String? {
@@ -182,11 +172,7 @@ class GatewayIme : InputMethodService() {
         val focusedId = attribute?.let { processImeSessionIds.next(it.packageName, it.fieldId, it.fieldName, it.inputType, it.imeOptions) }
         ImeBridge.startSession(
             focusedId, attribute?.packageName?.toString(),
-            attribute?.let {
-                val (afPresent, afVirtual) = readAutofillIdMeta(it)
-                val handwriting = if (Build.VERSION.SDK_INT >= 34) runCatching { it.supportedHandwritingGestures.isNotEmpty() }.getOrNull() else null
-                ImeEditorContract(it.inputType, it.imeOptions, it.actionId, it.actionLabel?.toString(), it.fieldId, afPresent, afVirtual, handwriting)
-            },
+            attribute?.let { ImeEditorContract(it.inputType, it.imeOptions, it.actionId, it.actionLabel?.toString(), it.fieldId) },
         ) { currentInputConnection }
     }
 
@@ -197,11 +183,6 @@ class GatewayIme : InputMethodService() {
 
 data class ImeSessionIdentity(val id: String, val packageName: String?, val connected: Boolean, val generation: Long = 0L) {
     fun belongsTo(expectedPackage: String): Boolean = connected && packageName == expectedPackage
-}
-
-internal sealed interface EditorOriginResult {
-    data class Available(val point: PointF) : EditorOriginResult
-    enum class Unavailable : EditorOriginResult { NO_INPUT_TARGET, CONTEXT_CHANGED, NO_VERIFIED_GEOMETRY, REQUEST_FAILED, TIMEOUT, UNSUPPORTED_API }
 }
 
 internal sealed interface CursorAnchorProbeResult {
@@ -218,9 +199,6 @@ data class ImeEditorContract(
     val actionId: Int,
     val actionLabel: String?,
     val fieldId: Int = 0,
-    val autofillIdPresent: Boolean? = null,
-    val autofillIdVirtual: Boolean? = null,
-    val hasSupportedHandwritingGestures: Boolean? = null,
 ) {
     val actionCode: Int get() = imeOptions and EditorInfo.IME_MASK_ACTION
     val noEnterAction: Boolean get() = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
@@ -240,25 +218,12 @@ data class ImeEditorContract(
     }
 }
 
-internal data class EditorBoundsSample(val fieldId: Int, val bounds: RectF)
-
-@RequiresApi(34)
-private fun CursorAnchorInfo.screenEditorBounds(): RectF? {
-    val src = editorBoundsInfo?.editorBounds ?: return null
-    fun RectF.valid() = left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite() && left < right && top < bottom
-    if (!src.valid()) return null
-    val m = matrix
-    if (!m.isAffine || !m.invert(Matrix())) return null
-    return RectF(src).also(m::mapRect).takeIf { it.valid() }
-}
-
 /** 网关进程内 IME 桥：字面提交、契约感知 Enter、CursorAnchorInfo 采集。 */
 object ImeBridge {
     private val sessionLock = Any()
     private val sessionGen = AtomicLong(0L)
     private var currentGen = 0L
 
-    private data class PendingBounds(val session: ImeSessionIdentity, val connection: InputConnection, val result: CompletableFuture<EditorBoundsSample?>)
     private class PendingCursorAnchor(
         val session: ImeSessionIdentity,
         val connection: InputConnection,
@@ -269,7 +234,6 @@ object ImeBridge {
         val rawExtractor: (CursorAnchorInfo) -> RawCursorAnchorData?,
     )
 
-    private var pendingBounds: PendingBounds? = null
     private var pendingCursorAnchor: PendingCursorAnchor? = null
     @Volatile var active: Boolean = false; private set
     @Volatile private var connection: (() -> InputConnection?)? = null
@@ -304,28 +268,7 @@ object ImeBridge {
     private fun ic(): InputConnection? = if (active) connection?.invoke() else null
 
     private fun discardPending() {
-        pendingBounds?.also { pendingBounds = null }?.result?.complete(null)
         pendingCursorAnchor?.also { pendingCursorAnchor = null }?.result?.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED)
-    }
-
-    @RequiresApi(34)
-    internal fun requestEditorBounds(expected: ImeSessionIdentity, executor: Executor): CompletableFuture<EditorBoundsSample?> {
-        val result = CompletableFuture<EditorBoundsSample?>()
-        executor.execute {
-            val err = try {
-                val c = synchronized(sessionLock) {
-                    val cur = ic(); val type = editorContract?.inputType ?: InputType.TYPE_NULL
-                    if (cur == null || result.isDone || pendingBounds != null || pendingCursorAnchor != null ||
-                        type == InputType.TYPE_NULL || isPasswordInputType(type) || session() != expected
-                    ) null else cur.also { pendingBounds = PendingBounds(expected, it, result) }
-                }
-                if (c?.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE, InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS) == true) return@execute
-                null
-            } catch (e: RuntimeException) { e }
-            synchronized(sessionLock) { if (pendingBounds?.result === result) pendingBounds = null }
-            if (err == null) result.complete(null) else result.completeExceptionally(err)
-        }
-        return result
     }
 
     internal fun requestCursorAnchor(
@@ -349,7 +292,7 @@ object ImeBridge {
                         isPasswordInputType(editorContract!!.inputType) -> CursorAnchorProbeResult.Rejected.SENSITIVE_FIELD
                         editorContract!!.inputType == InputType.TYPE_NULL -> CursorAnchorProbeResult.Rejected.INPUT_TYPE_NULL
                         ic() == null -> CursorAnchorProbeResult.Rejected.NO_INPUT_TARGET
-                        pendingBounds != null || pendingCursorAnchor != null -> CursorAnchorProbeResult.Rejected.BUSY
+                        pendingCursorAnchor != null -> CursorAnchorProbeResult.Rejected.BUSY
                         else -> null
                     }
                     if (reject != null) { result.complete(reject); return@execute }
@@ -392,10 +335,6 @@ object ImeBridge {
     )
 
     internal fun observeCursorAnchorInfo(connection: InputConnection?, info: CursorAnchorInfo?) = synchronized(sessionLock) {
-        if (pendingBounds != null) {
-            if (Build.VERSION.SDK_INT >= 34) observeEditorBoundsLocked(connection, info) else discardPending()
-            return@synchronized
-        }
         val t = pendingCursorAnchor ?: return@synchronized
         pendingCursorAnchor = null
         completeCursorAnchorLocked(t, connection) { info?.let(t.rawExtractor) }
@@ -416,44 +355,6 @@ object ImeBridge {
         if (isPasswordInputType(contract.inputType)) { t.result.complete(CursorAnchorProbeResult.Rejected.SENSITIVE_FIELD); return }
         val geom = try { readRaw()?.let { transformCursorAnchor(it, contract.fieldId, t.requestMode) } } catch (_: RuntimeException) { null }
         t.result.complete(CursorAnchorProbeResult.Received(geom, t.requestMode, t.filteredAccepted, t.legacyAccepted))
-    }
-
-    @RequiresApi(34)
-    internal fun observeEditorBounds(connection: InputConnection?, info: CursorAnchorInfo?) = synchronized(sessionLock) {
-        observeEditorBoundsLocked(connection, info)
-    }
-
-    @RequiresApi(34)
-    private fun observeEditorBoundsLocked(connection: InputConnection?, info: CursorAnchorInfo?) {
-        val t = pendingBounds ?: return
-        pendingBounds = null
-        val sample = try {
-            if (!t.result.isDone && t.connection === connection && ic() === connection && session() == t.session) {
-                info?.screenEditorBounds()?.let { EditorBoundsSample(editorContract?.fieldId ?: 0, it) }
-            } else null
-        } catch (_: RuntimeException) { null }
-        t.result.complete(sample)
-    }
-
-    internal fun requestEditorOrigin(expected: ImeSessionIdentity, executor: Executor): CompletableFuture<EditorOriginResult> {
-        val result = CompletableFuture<EditorOriginResult>()
-        executor.execute {
-            try {
-                val target = synchronized(sessionLock) {
-                    if (session() != expected) { result.complete(EditorOriginResult.Unavailable.CONTEXT_CHANGED); return@execute }
-                    if ((editorContract?.inputType ?: InputType.TYPE_NULL) == InputType.TYPE_NULL) null else ic()
-                } ?: run { result.complete(EditorOriginResult.Unavailable.NO_INPUT_TARGET); return@execute }
-                fun stillCurrent() = synchronized(sessionLock) { !result.isDone && session() == expected && ic() === target }
-                EditorOriginProbe.request(target, executor, ::stillCurrent) { pt ->
-                    result.complete(when {
-                        !stillCurrent() -> EditorOriginResult.Unavailable.CONTEXT_CHANGED
-                        pt == null -> EditorOriginResult.Unavailable.NO_VERIFIED_GEOMETRY
-                        else -> EditorOriginResult.Available(pt)
-                    })
-                }
-            } catch (e: RuntimeException) { result.completeExceptionally(e) }
-        }
-        return result
     }
 
     fun hasInputConnection(): Boolean = ic() != null
