@@ -331,7 +331,7 @@ exit /b 0
 del /q "%PF_A11Y_FAIL_PUT_FLAG%" >nul 2>nul
 exit /b 1
 '@
-    foreach ($t in @('npx', 'codex')) { Set-Content -LiteralPath (Join-Path $FakeBin "$t.cmd") -Encoding ascii -Value "@echo off`r`n>>`"%DISPATCH_TEST_SENTINEL_DIR%\$t-called.txt`" echo %*`r`nexit /b 97" }
+    foreach ($t in @('npx', 'codex')) { Set-Content -LiteralPath (Join-Path $FakeBin "$t.cmd") -Encoding ascii -Value "@echo off`r`nif defined DISPATCH_TEST_SENTINEL_DIR (>>`"%DISPATCH_TEST_SENTINEL_DIR%\$t-called.txt`" echo %*)`r`nexit /b 97" }
 
     # 统一编译 1 个 fake-codex.exe（兼任 --version 探针、flood 探针与全量 dispatch 契约）+ 1 个横屏专用 adb.exe
     $cscPath = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -423,6 +423,7 @@ using System; using System.IO;
 class Adb {
     static int Main(string[] args) {
         string dir = Environment.GetEnvironmentVariable("DISPATCH_TEST_SENTINEL_DIR"), mode = Environment.GetEnvironmentVariable("DISPATCH_TEST_LANDSCAPE"), cmd = String.Join(" ", args);
+        if (String.IsNullOrEmpty(dir)) return 91;
         File.AppendAllText(Path.Combine(dir, "adb-called.txt"), cmd + Environment.NewLine);
         if (cmd == "devices") { Console.WriteLine("List of devices attached\nTABLET-TEST\tdevice"); if (mode == "multiple") Console.WriteLine("ANOTHER\tdevice"); return 0; }
         if (!cmd.StartsWith("-s TABLET-TEST ")) return 89;
