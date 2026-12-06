@@ -297,8 +297,8 @@ public static class AgentMobileDispatchRunner {
                 : oRes.Failure.Length > 0 ? "stdout-" + oRes.Failure : eRes.Failure.Length > 0 ? "stderr-" + eRes.Failure : "";
             return new AgentMobileDispatchRunResult {
                 TimedOut = timedOut, ExitCode = unchecked((int)exitCode),
-                StdoutLimitReached = oRes.Limit || exitCode == outputLimitExitCode,
-                StderrLimitReached = eRes.Limit || exitCode == outputLimitExitCode,
+                StdoutLimitReached = oRes.Limit,
+                StderrLimitReached = eRes.Limit,
                 PumpFailure = fail
             };
         } catch (Exception ex) {

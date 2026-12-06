@@ -631,10 +631,13 @@ Write-Output "ok:$Mode"
             Remove-Item -LiteralPath $fakeVersionChildPid -Force -ErrorAction SilentlyContinue
             $po = Join-Path $SentinelDir "vp-$($fc.N).out"; $pe = Join-Path $SentinelDir "vp-$($fc.N).err"
             $rr = $runner::Run([IO.Path]::GetFullPath($fc.E), [string[]]@('--version'), [IO.Path]::GetDirectoryName($fc.E), 'NUL', $po, $pe, [string[]]$pEnv, 4096L, 4096L, [uint32]5000, 86u, 87u, $false)
-            Assert-True (($rr.StdoutLimitReached -or $rr.StderrLimitReached) -and (Get-Item -LiteralPath $po).Length -le 4096 -and (Get-Item -LiteralPath $pe).Length -le 4096) "$($fc.N) 未硬截断至 4096B"
+            $expOut = ($fc.N -ceq 'stdout'); $expErr = ($fc.N -ceq 'stderr')
+            Assert-True (($rr.StdoutLimitReached -eq $expOut) -and ($rr.StderrLimitReached -eq $expErr) -and (Get-Item -LiteralPath $po).Length -le 4096 -and (Get-Item -LiteralPath $pe).Length -le 4096) "$($fc.N) 限流归属或 4096B 截断异常"
             $cpid2 = [int](Get-Content -LiteralPath $fakeVersionChildPid -Raw -Encoding ascii)
             Assert-True ($null -eq (Get-Process -Id $cpid2 -ErrorAction SilentlyContinue)) "$($fc.N) runner 后代存活"
         }
+        $r86 = $runner::Run($env:ComSpec, [string[]]@('/c','exit','86'), $TestRoot, 'NUL', (Join-Path $SentinelDir 'vp-86.out'), (Join-Path $SentinelDir 'vp-86.err'), [string[]]$pEnv, 4096L, 4096L, [uint32]5000, 86u, 87u, $false)
+        Assert-True ($r86.ExitCode -eq 86 -and -not $r86.StdoutLimitReached -and -not $r86.StderrLimitReached) '正常退出码 86 不得误报输出超限'
 
         Remove-Item -LiteralPath $fakeVersionChildPid -Force -ErrorAction SilentlyContinue
         Assert-True ((Invoke-DispatchCodexVersionProbe -ExecutablePath $fakeCodexExe) -ceq 'codex-cli 0.149.0') '版本探针输出不匹配'
