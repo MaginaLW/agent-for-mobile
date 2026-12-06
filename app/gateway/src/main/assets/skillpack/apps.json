@@ -265,7 +265,7 @@
     },
     "com.youku.phone": {
       "app": "优酷视频",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
       "pre_guards": [
@@ -292,7 +292,7 @@
     },
     "air.tv.douyu.android": {
       "app": "斗鱼",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
       "pre_guards": [
@@ -306,7 +306,7 @@
     },
     "com.google.android.youtube": {
       "app": "YouTube",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Sign in to continue", "Log in to continue", "请先登录", "登录后查看更多"],
       "pre_guards": [
@@ -360,7 +360,7 @@
     },
     "com.android.chrome": {
       "app": "Chrome",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Sign in to continue", "Log in to continue", "请先登录"],
       "pre_guards": [
@@ -438,7 +438,7 @@
     },
     "com.reddit.frontpage": {
       "app": "Reddit",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Sign in to continue", "Log in to continue", "Log in to view"],
       "pre_guards": [
@@ -451,7 +451,7 @@
     },
     "com.github.android": {
       "app": "GitHub",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Sign in to GitHub", "Sign in to continue", "Enter your password"],
       "pre_guards": [
@@ -464,7 +464,7 @@
     },
     "com.bbk.appstore": {
       "app": "应用商店",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录"],
       "pre_guards": [
@@ -477,7 +477,7 @@
     },
     "com.android.vending": {
       "app": "Play商店",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Sign in to continue", "Sign in to Google", "Add an account"],
       "pre_guards": [
@@ -490,7 +490,7 @@
     },
     "com.twitter.android": {
       "app": "X",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Sign in to X", "Sign in to continue", "Log in to X", "请先登录"],
       "pre_guards": [
@@ -517,7 +517,7 @@
     },
     "com.midea.ai.appliances": {
       "app": "美的美居",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录"],
       "pre_guards": [

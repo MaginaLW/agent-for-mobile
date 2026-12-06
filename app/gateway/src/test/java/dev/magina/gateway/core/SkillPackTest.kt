@@ -97,14 +97,21 @@ class SkillPackTest {
         assertEquals("taobao://", pack.matchDeeplink("taobao://home")?.prefix)
         assertNull(pack.matchDeeplink("https://example.invalid/path"))
 
-        val newTabletPkgs = setOf(
-            "com.youku.phone", "com.netease.cloudmusic", "air.tv.douyu.android", "com.google.android.youtube",
-            "com.dragon.read", "com.chaozh.iReader", "com.phoenix.read", "com.android.chrome", "com.quark.browser",
-            "com.google.android.googlequicksearchbox", "com.autonavi.minimap", "com.google.android.apps.maps",
-            "com.vivo.translator", "com.reddit.frontpage", "com.github.android", "com.bbk.appstore",
-            "com.android.vending", "com.twitter.android", "com.ss.android.ugc.trill",
-            "com.midea.ai.appliances", "com.vivo.vhome",
+        val verifiedTabletPkgs = setOf(
+            "com.youku.phone", "air.tv.douyu.android", "com.android.chrome", "com.bbk.appstore",
+            "com.google.android.youtube", "com.android.vending", "com.reddit.frontpage",
+            "com.github.android", "com.twitter.android", "com.midea.ai.appliances",
         )
+        val unverifiedTabletPkgs = setOf(
+            "com.netease.cloudmusic", "com.quark.browser", "com.dragon.read", "com.chaozh.iReader",
+            "com.phoenix.read", "com.vivo.vhome", "com.vivo.translator",
+            "com.google.android.googlequicksearchbox", "com.google.android.apps.maps",
+            "com.autonavi.minimap", "com.ss.android.ugc.trill",
+        )
+        assertEquals(10, verifiedTabletPkgs.size)
+        assertEquals(11, unverifiedTabletPkgs.size)
+        val newTabletPkgs = verifiedTabletPkgs + unverifiedTabletPkgs
+        assertEquals(21, newTabletPkgs.size)
         val expectedGuides = setOf(
             "com.xingin.xhs", "com.jingdong.app.mall", "com.taobao.taobao", "com.android.settings",
             "com.vivo.gallery", "tv.danmaku.bili", "com.android.BBKClock", "com.bbk.calendar",
@@ -126,8 +133,11 @@ class SkillPackTest {
                 JSONObject(findFile("gateway/src/main/assets/skillpack/safety.json").readText()),
             )
         }.exceptionOrNull() is IllegalArgumentException)
-        for (pkg in newTabletPkgs) {
-            assertEquals("新增平板 App 未真机实测前 verified 必须为空：$pkg", "", pack.appGuides.getValue(pkg).verified)
+        for (pkg in verifiedTabletPkgs) {
+            assertEquals("PA2553 实测通过的平板 App 须标记 2026-12-06：$pkg", "2026-12-06", pack.appGuides.getValue(pkg).verified)
+        }
+        for (pkg in unverifiedTabletPkgs) {
+            assertEquals("尚未真机闭环的平板 App verified 必须保持为空：$pkg", "", pack.appGuides.getValue(pkg).verified)
         }
         for (ex in listOf("快手", "知乎", "微博", "拼多多", "闲鱼", "美团", "淘宝闪购", "QQ", "Telegram", "WhatsApp", "Gmail", "相机", "联系人")) {
             assertFalse(ex in pack.appAliases)
@@ -170,6 +180,11 @@ class SkillPackTest {
         assertEquals("", netease.getJSONObject("app_guide").getString("verified"))
         assertEquals("candidate_unverified", netease.getJSONObject("app_guide").getString("status"))
         assertTrue(netease.getJSONObject("app_guide").getJSONArray("readonly_rules").length() >= 1)
+        val youku = pack.lookupForBrain("优酷视频")
+        assertTrue(youku.getBoolean("matched") && !youku.getBoolean("blocked"))
+        assertEquals("com.youku.phone", youku.getString("package"))
+        assertEquals("2026-12-06", youku.getJSONObject("app_guide").getString("verified"))
+        assertEquals("verified", youku.getJSONObject("app_guide").getString("status"))
         val alipay = pack.lookupForBrain("支付宝")
         assertTrue(alipay.getBoolean("matched") && alipay.getBoolean("blocked") && alipay.getString("package") == "com.eg.android.AlipayGphone")
         val unknown = pack.lookupForBrain("不存在的应用")

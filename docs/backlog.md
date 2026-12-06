@@ -7,6 +7,7 @@
 
 > 阶段 9A / 9B / 9C 全部真机实测与交付项已通过 [PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99) 合入 `main`（详见第 2 节索引）；以下为按需远期规划，防过度建设。
 
+- **平板 21 App 操控扩容后续补验（[PR #105](https://github.com/MaginaLW/agent-for-mobile/pull/105) Draft）**：首批 10/21 新增平板 App 已于 2026-12-06 在 PA2553 真机转正（`优酷视频`/`斗鱼`/`Chrome`/`应用商店`/`YouTube`/`Play商店`/`Reddit`/`GitHub`/`X`/`美的美居`）；剩余 11/21 维持 `verified: ""` 待按需补验（4 项 `com.vivo.appfilter` 现场首次放行、2 项首启协议手动确认、4 项单 App `-ReturnHome` 复验、1 项 `TikTok` 推荐流加载复验），详见 [12-06 平板 21 应用扩容验收](runs/2026-12-06-PA2553-平板21应用操控扩容真机验收.md)。
 - **阶段 10（按需远期）**：仅在出现明确日常刚需时再排期：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace → 离线宏草案脚本（仅出 `verified: ""` 草案经人审转正，不录批准动作）、Tailscale 跨网只读接入评估。
 
 ---
@@ -30,7 +31,7 @@
 ## 3. 按需再做（有具体任务需要时才排）
 
 - M1b 下架占位工具：`notification_reply`（须先做 S5 RemoteInput 核定）、`ui_diff`、Shizuku 强停（`app_stop`）仍维持从 `tools/list` 下架未注册，按需实施与必验失败路径见 [能力现状](knowledge/android/m1b-capabilities.md)。
-- 其余 4 个已摸底未注册内置 App（相机/电子邮件/联系人/应用商店）与未装社交 App（知乎/微博；快手明确排除）；`jd_readonly_prepare` 登录态补验与 B 站/抖音低频弹窗自然复现补验。
+- 其余 3 个已摸底未注册强隐私内置 App（相机/电子邮件/联系人；`应用商店` 已于 2026-12-06 登记并真机转正）与未装社交 App（知乎/微博；快手明确排除）；`jd_readonly_prepare` 登录态补验与 B 站/抖音低频弹窗自然复现补验。
 - 横屏「左窗 → 冷 `ChattingUI` → 聚焦右窗」单笔连跑可选补验，以及标准竖屏 P0（`Allow`/`Stale`/`Deny`，[标准入口](runbooks/P0-safety-hard-gate-smoke.md#2-标准入口)）。
 
 ## 4. 有效决定

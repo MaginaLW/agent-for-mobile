@@ -178,6 +178,25 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         $mo = Get-Content -LiteralPath (Join-Path $macroDir $k) -Raw -Encoding utf8 | ConvertFrom-Json
         Assert-True ([string]$mo.verified -ceq $expected[$k] -and $mo.readonly -eq $true) "宏 $k verified/readonly 漂移"
     }
+    $verifiedTabletPkgs = @(
+        'com.youku.phone','air.tv.douyu.android','com.android.chrome','com.bbk.appstore',
+        'com.google.android.youtube','com.android.vending','com.reddit.frontpage',
+        'com.github.android','com.twitter.android','com.midea.ai.appliances'
+    )
+    $unverifiedTabletPkgs = @(
+        'com.netease.cloudmusic','com.quark.browser','com.dragon.read','com.chaozh.iReader',
+        'com.phoenix.read','com.vivo.vhome','com.vivo.translator',
+        'com.google.android.googlequicksearchbox','com.google.android.apps.maps',
+        'com.autonavi.minimap','com.ss.android.ugc.trill'
+    )
+    foreach ($pkg in $verifiedTabletPkgs) {
+        $ver = [string]$appsJson.app_guides.PSObject.Properties[$pkg].Value.verified
+        Assert-True ($ver -ceq '2026-12-06') "app_guides[$pkg] verified 应为 2026-12-06，实际 '$ver'"
+    }
+    foreach ($pkg in $unverifiedTabletPkgs) {
+        $ver = [string]$appsJson.app_guides.PSObject.Properties[$pkg].Value.verified
+        Assert-True ($ver -ceq '') "app_guides[$pkg] verified 应为空，实际 '$ver'"
+    }
 }
 
 Test-Case 'knowledge_readme_index_covers_all_app_docs' {
