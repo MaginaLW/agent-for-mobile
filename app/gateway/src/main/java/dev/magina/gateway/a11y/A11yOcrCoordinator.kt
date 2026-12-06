@@ -111,21 +111,64 @@ internal class A11yOcrCoordinator(
         )
     }
 
-    private fun ocrReadRegionOf(full: Bitmap, r: Rect): String? {
-        if (r.width() <= 0 || r.height() <= 0) return null
+    private fun ocrReadRegionOf(full: Bitmap, r: Rect, expected: String? = null): ReadbackResolution {
+        if (r.width() <= 0 || r.height() <= 0) {
+            return ReadbackResolution(text = null, verified = false, matchedPass = null, diagnosticPass = null)
+        }
         val clipped = Rect(
             r.left.coerceAtLeast(0), r.top.coerceAtLeast(0),
             r.right.coerceAtMost(full.width), r.bottom.coerceAtMost(full.height),
         )
-        if (clipped.width() <= 0 || clipped.height() <= 0) return null
+        if (clipped.width() <= 0 || clipped.height() <= 0) {
+            return ReadbackResolution(text = null, verified = false, matchedPass = null, diagnosticPass = null)
+        }
         val piece = Bitmap.createBitmap(full, clipped.left, clipped.top, clipped.width(), clipped.height())
-        val lines = OcrEngine.recognize(piece, 0.25f)
-        if (lines.isEmpty()) return null
-        return lines.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
-            .joinToString(" ") { it.text }
+        var scaled2x: Bitmap? = null
+        var safeToRecycle = false
+        val allow2x = shouldUpsampleReadbackCrop(clipped.width(), clipped.height())
+
+        fun runSinglePass(kind: ReadbackPassKind): List<ReadbackLine> {
+            val use2x = kind == ReadbackPassKind.BASE_2X || kind == ReadbackPassKind.ENHANCED_2X
+            val enhanced = kind == ReadbackPassKind.ENHANCED_1X || kind == ReadbackPassKind.ENHANCED_2X
+            val targetBmp = if (use2x) {
+                scaled2x ?: Bitmap.createScaledBitmap(piece, piece.width * 2, piece.height * 2, true)
+                    .also { scaled2x = it }
+            } else {
+                piece
+            }
+            val raw = OcrEngine.recognizePass(targetBmp, 0.25f, enhanced = enhanced)
+            return raw.map { l ->
+                val bounds = l.bounds
+                if (use2x) {
+                    ReadbackLine(l.text, l.conf, bounds.left / 2, bounds.top / 2, bounds.right / 2, bounds.bottom / 2)
+                } else {
+                    ReadbackLine(l.text, l.conf, bounds.left, bounds.top, bounds.right, bounds.bottom)
+                }
+            }
+        }
+
+        return try {
+            val res = if (expected != null) {
+                resolveExpectedReadback(expected, allow2x, ::runSinglePass)
+            } else {
+                resolveStandaloneReadback(allow2x, ::runSinglePass)
+            }
+            safeToRecycle = true
+            res
+        } catch (e: GatewayError) {
+            if (e.code == ErrorCode.E_INTERNAL) safeToRecycle = true
+            throw e
+        } finally {
+            // 仅在 ML Kit 异步识别已确切落幕时回收临时裁剪/放大图，绝不在超时或中断等在途异常下提前 recycle
+            if (safeToRecycle) {
+                val up = scaled2x
+                if (up != null && up !== piece && up !== full && !up.isRecycled) up.recycle()
+                if (piece !== full && !piece.isRecycled) piece.recycle()
+            }
+        }
     }
 
-    fun ocrReadRegion(bounds: Rect): String? {
+    fun ocrReadRegion(bounds: Rect, expected: String? = null): String? {
         val full = captureRetriedBitmap()
         val m = bounds.height().coerceAtLeast(16)
         val r = Rect(
@@ -134,15 +177,13 @@ internal class A11yOcrCoordinator(
             (bounds.right + m).coerceAtMost(full.width),
             (bounds.bottom + m).coerceAtMost(full.height),
         )
-        if (r.width() <= 0 || r.height() <= 0) return null
-        val piece = Bitmap.createBitmap(full, r.left, r.top, r.width(), r.height())
-        val lines = OcrEngine.recognize(piece, 0.25f)
-        if (lines.isEmpty()) return null
-        return lines.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
-            .joinToString(" ") { it.text }
+        return ocrReadRegionOf(full, r, expected).text
     }
 
-    fun ocrReadInputBarRegion(preferredBounds: Rect? = null): GatewayA11yService.InputBarReadback {
+    fun ocrReadInputBarRegion(
+        preferredBounds: Rect? = null,
+        expected: String? = null,
+    ): GatewayA11yService.InputBarReadback {
         val metrics = displayMetrics()
         val inset = currentBottomInset()
         val full = captureRetriedBitmap()
@@ -162,9 +203,10 @@ internal class A11yOcrCoordinator(
             (full.width * 0.94).toInt(),
             bottom,
         )
-        val text = runCatching { ocrReadRegionOf(full, region) }.getOrNull()
+        val resolution = ocrReadRegionOf(full, region, expected)
+        val usedPass = (resolution.matchedPass ?: resolution.diagnosticPass)?.wireName
         return GatewayA11yService.InputBarReadback(
-            text = text,
+            text = resolution.text,
             region = region,
             screenWidth = full.width,
             screenHeight = full.height,
@@ -172,6 +214,7 @@ internal class A11yOcrCoordinator(
             metricsHeight = metrics.heightPixels,
             bottomInset = inset,
             regionSource = if (preferred != null) "focused_bounds" else "bottom_band",
+            pass = usedPass,
         )
     }
 

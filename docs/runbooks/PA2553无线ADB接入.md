@@ -94,4 +94,5 @@ Android 无线调试端口会在以下场景发生变化：关闭并重开无线
    ```
 
    - 若出现旧条目与新条目并存导致多机冲突，先 `adb disconnect` 移除旧的失效无线地址，或重新以最新 `-Serial` 发起派单。
+   - **长时休眠与 Windows mDNS 实测补充（2026-12-06）**：PA2553 经历约 7 小时夜间休眠后，原无线端返回连接拒绝（`10061`），且 Windows 宿主机 `adb mdns check` 返回 `ERROR: mdns daemon unavailable` 无法自动发现新端口；重开开关并读取当前界面显示的最新 `<IP>:<端口>` 后，因信任公钥仍在设备列表内，直接 `adb connect <NEW_IP>:<NEW_PORT>` 即可免重新配对恢复连接（[单通道 OCR 与纯无线复测验收](../runs/2026-12-06-PA2553-输入栏OCR单通道与2x读回修复验收.md)）。
    - **不可跨单自动重试危险操作**：若在微信受控发送等危险动作期间发生无线断连（`mcp-transport-failure` / `in-flight-tool-interrupted`），结果视为未知，严禁自动重发，必须由现场人在手机上核对实际状态。
