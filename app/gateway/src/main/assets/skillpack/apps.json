@@ -279,7 +279,7 @@
     },
     "com.netease.cloudmusic": {
       "app": "网易云音乐",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
       "pre_guards": [

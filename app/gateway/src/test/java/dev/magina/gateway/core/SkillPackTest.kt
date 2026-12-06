@@ -104,15 +104,10 @@ class SkillPackTest {
             "com.google.android.googlequicksearchbox", "com.google.android.apps.maps",
             "com.ss.android.ugc.trill", "com.quark.browser", "com.dragon.read",
             "com.vivo.translator", "com.phoenix.read", "com.vivo.vhome",
-            "com.autonavi.minimap", "com.chaozh.iReader",
+            "com.autonavi.minimap", "com.chaozh.iReader", "com.netease.cloudmusic",
         )
-        val unverifiedTabletPkgs = setOf(
-            "com.netease.cloudmusic",
-        )
-        assertEquals(20, verifiedTabletPkgs.size)
-        assertEquals(1, unverifiedTabletPkgs.size)
-        val newTabletPkgs = verifiedTabletPkgs + unverifiedTabletPkgs
-        assertEquals(21, newTabletPkgs.size)
+        assertEquals(21, verifiedTabletPkgs.size)
+        val newTabletPkgs = verifiedTabletPkgs
         val expectedGuides = setOf(
             "com.xingin.xhs", "com.jingdong.app.mall", "com.taobao.taobao", "com.android.settings",
             "com.vivo.gallery", "tv.danmaku.bili", "com.android.BBKClock", "com.bbk.calendar",
@@ -136,9 +131,6 @@ class SkillPackTest {
         }.exceptionOrNull() is IllegalArgumentException)
         for (pkg in verifiedTabletPkgs) {
             assertEquals("PA2553 实测通过的平板 App 须标记 2026-12-06：$pkg", "2026-12-06", pack.appGuides.getValue(pkg).verified)
-        }
-        for (pkg in unverifiedTabletPkgs) {
-            assertEquals("尚未真机闭环的平板 App verified 必须保持为空：$pkg", "", pack.appGuides.getValue(pkg).verified)
         }
         for (ex in listOf("快手", "知乎", "微博", "拼多多", "闲鱼", "美团", "淘宝闪购", "QQ", "Telegram", "WhatsApp", "Gmail", "相机", "联系人")) {
             assertFalse(ex in pack.appAliases)
@@ -178,9 +170,22 @@ class SkillPackTest {
         val netease = pack.lookupForBrain("网易云音乐")
         assertTrue(netease.getBoolean("matched") && !netease.getBoolean("blocked"))
         assertEquals("com.netease.cloudmusic", netease.getString("package"))
-        assertEquals("", netease.getJSONObject("app_guide").getString("verified"))
-        assertEquals("candidate_unverified", netease.getJSONObject("app_guide").getString("status"))
+        assertEquals("2026-12-06", netease.getJSONObject("app_guide").getString("verified"))
+        assertEquals("verified", netease.getJSONObject("app_guide").getString("status"))
         assertTrue(netease.getJSONObject("app_guide").getJSONArray("readonly_rules").length() >= 1)
+        val candidateAppsJson = JSONObject(findFile("gateway/src/main/assets/skillpack/apps.json").readText())
+        candidateAppsJson.getJSONObject("app_guides").getJSONObject("com.netease.cloudmusic").put("verified", "")
+        val candidatePack = SkillPack(
+            candidateAppsJson,
+            JSONObject(findFile("gateway/src/main/assets/skillpack/deeplinks.json").readText()),
+            JSONObject(findFile("gateway/src/main/assets/skillpack/safety.json").readText()),
+        )
+        val candidateNetease = candidatePack.lookupForBrain("网易云音乐")
+        assertTrue(candidateNetease.getBoolean("matched") && !candidateNetease.getBoolean("blocked"))
+        assertEquals("com.netease.cloudmusic", candidateNetease.getString("package"))
+        assertEquals("", candidateNetease.getJSONObject("app_guide").getString("verified"))
+        assertEquals("candidate_unverified", candidateNetease.getJSONObject("app_guide").getString("status"))
+        assertTrue(candidateNetease.getJSONObject("app_guide").getJSONArray("readonly_rules").length() >= 1)
         val youku = pack.lookupForBrain("优酷视频")
         assertTrue(youku.getBoolean("matched") && !youku.getBoolean("blocked"))
         assertEquals("com.youku.phone", youku.getString("package"))
