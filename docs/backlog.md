@@ -7,7 +7,7 @@
 
 > 阶段 9A / 9B / 9C 全部真机实测与交付项已通过 [PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99) 合入 `main`（详见第 2 节索引）；以下为按需远期规划，防过度建设。
 
-- **平板 21 App 操控扩容后续补验（[PR #105](https://github.com/MaginaLW/agent-for-mobile/pull/105) Draft）**：首批 10/21 新增平板 App 已于 2026-12-06 在 PA2553 真机转正（`优酷视频`/`斗鱼`/`Chrome`/`应用商店`/`YouTube`/`Play商店`/`Reddit`/`GitHub`/`X`/`美的美居`）；剩余 11/21 维持 `verified: ""` 待按需补验（4 项 `com.vivo.appfilter` 现场首次放行、2 项首启协议手动确认、4 项单 App `-ReturnHome` 复验、1 项 `TikTok` 推荐流加载复验），详见 [12-06 平板 21 应用扩容验收](runs/2026-12-06-PA2553-平板21应用操控扩容真机验收.md)。
+- **平板 21 App 操控扩容后续补验（[PR #105](https://github.com/MaginaLW/agent-for-mobile/pull/105) 已合入 `main` `bb44b79`，Wave 3 位于 `codex/tablet-remaining-11-apps-verify`）**：首批 10/21 已于 `bb44b79` 转正，Wave 3 单 App 隔离复测再转正 3 项（`Google`/`Google地图`/`TikTok`），累计 **13/21** 在 PA2553 转正 `2026-12-06`；剩余 **8/21** 维持 `verified: ""` 待按需补验（4 项 `com.vivo.appfilter` 现场首次放行：`高德地图`/`网易云音乐`/`夸克`/`番茄免费小说`；3 项首启协议墙：`翻译机`/`电子书`/`红果免费短剧`；1 项私人页面止损：`智慧生活`，仅在家庭切换栏脱敏或用户允许后按需再测），详见 [12-06 平板 21 应用扩容验收](runs/2026-12-06-PA2553-平板21应用操控扩容真机验收.md) 与 [12-06 剩余 11 应用补验](runs/2026-12-06-PA2553-平板剩余11应用单应用补验.md)。
 - **阶段 10（按需远期）**：仅在出现明确日常刚需时再排期：PC 定时只读早报（锁屏/离线即跳过不补跑）、脱敏 trace → 离线宏草案脚本（仅出 `verified: ""` 草案经人审转正，不录批准动作）、Tailscale 跨网只读接入评估。
 
 ---
@@ -16,6 +16,7 @@
 
 | 阶段 / PR | 核心交付与真机结论 | 记录 |
 |---|---|---|
+| 平板 21 应用操控扩容首批转正（[PR #105](https://github.com/MaginaLW/agent-for-mobile/pull/105)，merge `bb44b79`） | 40 项 aliases/`<queries>` 1:1 对齐、5 项高危禁区硬拦截、`app_readonly_prepare` 通用宏与 `-App`/`-Goal`/`-AppMode` 参数化派单合入 `main`，PA2553 首批 10/21 平板 App 转正 `2026-12-06`（Wave 3 补验另于 `codex/tablet-remaining-11-apps-verify` 累计至 13/21） | [12-06 平板 21 应用扩容验收](runs/2026-12-06-PA2553-平板21应用操控扩容真机验收.md) · [12-06 剩余 11 应用补验](runs/2026-12-06-PA2553-平板剩余11应用单应用补验.md) |
 | 全仓代码瘦身与去过度抽象（[PR #102](https://github.com/MaginaLW/agent-for-mobile/pull/102), [#103](https://github.com/MaginaLW/agent-for-mobile/pull/103)） | 全仓 `.kt`+`.ps1` 代码瘦身 **-63.06%**（生产 -53.68% / 测试 -72.65%，225→118 文件），拆平历史诊断脚手架与重复抽象并修复 `report-ledger.ps1` 0/1 项分组 StrictMode 解包；PA2553 纯无线实测冷态起服、`morning` 单会话 4/4（`45s`）与横屏双窗微信 `send-text` 现场 `ConfirmOverlay` 闭环（`65s`） | [12-06 PR #102 真机回归](runs/2026-12-06-PA2553-代码瘦身PR102真机回归验收.md) |
 | 输入栏 OCR 单通道与纯无线复测（[PR #101](https://github.com/MaginaLW/agent-for-mobile/pull/101)） | `OcrEngine.recognizePass` + `OcrReadbackPolicy` 单通道/惰性 2× 读回修复（`Task` 完成回调回收）、约 7h 休眠无线端口轮换观测与纯无线 `-Mode standard` 微信 `send-text` 现场 `ConfirmOverlay` 闭环（`52s`） | [12-06 OCR 读回与纯无线验收](runs/2026-12-06-PA2553-输入栏OCR单通道与2x读回修复验收.md) |
 | 阶段 9A / 9B / 9C（[PR #99](https://github.com/MaginaLW/agent-for-mobile/pull/99)） | `-SessionMode single-session` 单会话降本 A/B（派单 `-75%` / 耗时 `-45.2%` / 未缓存 `-70.0%`）、`taobao_search_prepare` + `taobao://s.taobao.com` + `bili_search_prepare` 转正（21/22 宏）、微信受控快捷工作流（`OcrEngine` 双框去重 + 现场 `ConfirmOverlay` 闭环）、全链路 `-Serial`/`-LocalPort` 与无线 ADB 4/4 真机验收 | [12-05 9A/9B](runs/2026-12-05-PA2553-阶段9A与9B真机验收.md) · [12-06 9B/9C](runs/2026-12-06-PA2553-阶段9B微信受控与9C无线ADB真机验收.md) |

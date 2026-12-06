@@ -386,7 +386,7 @@
     },
     "com.google.android.googlequicksearchbox": {
       "app": "Google",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Sign in to continue", "Log in to continue", "请先登录"],
       "pre_guards": [
@@ -412,7 +412,7 @@
     },
     "com.google.android.apps.maps": {
       "app": "Google地图",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Sign in to continue", "Log in to continue", "请先登录"],
       "pre_guards": [
@@ -503,7 +503,7 @@
     },
     "com.ss.android.ugc.trill": {
       "app": "TikTok",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["Log in to TikTok", "Sign up for TikTok", "Sign in to continue", "Log in to continue"],
       "pre_guards": [
