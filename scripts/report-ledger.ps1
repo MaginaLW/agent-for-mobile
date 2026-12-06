@@ -168,11 +168,11 @@ function Get-LedgerReportData {
     return [pscustomobject]@{
         since=$effSince; recent_days=$RecentDays; brain=$BrainFilter; total_rows=$raw.Count; matched_rows=$filtered.Count
         overall=(Get-LedgerGroupStats -Name 'overall' -Rows $filtered)
-        categories=(& $build $gCat @('xhs','taobao_jd','bluetooth','wechat','p0','bili','macro','stage6','other'))
-        macro_breakdown=(& $build $gMac @('macro:xhs','macro:taobao','macro:wechat','macro:jd','macro:bili','macro:system','macro:social','macro:batch','macro:other'))
-        stage_breakdown=(& $build $gStg @($gStg.Keys | Sort-Object))
-        period_breakdown=(& $build $gPer $perKeys)
-        fail_reasons=$failReasons
+        categories=@(& $build $gCat @('xhs','taobao_jd','bluetooth','wechat','p0','bili','macro','stage6','other'))
+        macro_breakdown=@(& $build $gMac @('macro:xhs','macro:taobao','macro:wechat','macro:jd','macro:bili','macro:system','macro:social','macro:batch','macro:other'))
+        stage_breakdown=@(& $build $gStg @($gStg.Keys | Sort-Object))
+        period_breakdown=@(& $build $gPer $perKeys)
+        fail_reasons=@($failReasons)
     }
 }
 
