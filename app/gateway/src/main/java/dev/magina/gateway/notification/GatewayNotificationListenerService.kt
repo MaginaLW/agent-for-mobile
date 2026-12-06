@@ -8,9 +8,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 
-/**
- * L3 通知只读监听服务：仅实时读取活动通知有限字段，不做持久化缓存，不传递 PendingIntent/RemoteInput。
- */
+/** L3 通知只读监听服务：仅实时读取活动通知有限字段，不做持久化，不传递 PendingIntent/RemoteInput。 */
 class GatewayNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
@@ -33,34 +31,20 @@ class GatewayNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "gateway-notif"
-
-        @Volatile
-        var instance: GatewayNotificationListenerService? = null
-            private set
-
-        @Volatile
-        var listenerConnected: Boolean = false
-            private set
+        @Volatile var instance: GatewayNotificationListenerService? = null; private set
+        @Volatile var listenerConnected: Boolean = false; private set
 
         fun isAccessGranted(context: Context): Boolean = runCatching {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return false
-            nm.isNotificationListenerAccessGranted(
-                ComponentName(context, GatewayNotificationListenerService::class.java),
-            )
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+            nm.isNotificationListenerAccessGranted(ComponentName(context, GatewayNotificationListenerService::class.java))
         }.getOrDefault(false)
 
-        fun isConnectedAndGranted(context: Context): Boolean =
-            isAccessGranted(context) && listenerConnected && instance != null
+        fun isConnectedAndGranted(context: Context): Boolean = isAccessGranted(context) && listenerConnected && instance != null
 
         fun readActiveSnapshot(context: Context): Pair<NotificationAccessState, List<RawNotificationRecord>> {
-            if (!isAccessGranted(context)) {
-                return NotificationAccessState.PERMISSION_MISSING to emptyList()
-            }
+            if (!isAccessGranted(context)) return NotificationAccessState.PERMISSION_MISSING to emptyList()
             val svc = instance
-            if (!listenerConnected || svc == null) {
-                return NotificationAccessState.SERVICE_DISCONNECTED to emptyList()
-            }
+            if (!listenerConnected || svc == null) return NotificationAccessState.SERVICE_DISCONNECTED to emptyList()
             val active = try {
                 svc.activeNotifications
             } catch (e: SecurityException) {
@@ -69,40 +53,27 @@ class GatewayNotificationListenerService : NotificationListenerService() {
             } catch (e: RuntimeException) {
                 Log.w(TAG, "activeNotifications failed", e)
                 return NotificationAccessState.QUERY_FAILED_ERROR to emptyList()
-            }
-            if (active == null) {
-                return NotificationAccessState.SERVICE_DISCONNECTED to emptyList()
-            }
-
-            val records = active.map(::toRawRecord)
-            return NotificationAccessState.CONNECTED to records
+            } ?: return NotificationAccessState.SERVICE_DISCONNECTED to emptyList()
+            return NotificationAccessState.CONNECTED to active.map(::toRawRecord)
         }
 
         private fun toRawRecord(sbn: StatusBarNotification): RawNotificationRecord {
-            val notification = sbn.notification
-            val extras = notification?.extras
-            val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-            val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-            val text = if (!bigText.isNullOrBlank()) {
-                bigText
-            } else {
-                extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-            }
-            val actions = notification?.actions
-            val hasActions = !actions.isNullOrEmpty()
-            val hasRemoteInput = actions?.any { !it.remoteInputs.isNullOrEmpty() } == true
+            val n = sbn.notification
+            val ex = n?.extras
+            val bigText = ex?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+            val text = if (!bigText.isNullOrBlank()) bigText else ex?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            val actions = n?.actions
             val pkg = sbn.packageName.orEmpty()
-            val key = sbn.key ?: "$pkg:${sbn.id}:${sbn.postTime}"
             return RawNotificationRecord(
-                key = key,
+                key = sbn.key ?: "$pkg:${sbn.id}:${sbn.postTime}",
                 packageName = pkg,
                 postTime = sbn.postTime,
-                title = title,
+                title = ex?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
                 text = text,
-                visibility = notification?.visibility ?: Notification.VISIBILITY_PRIVATE,
+                visibility = n?.visibility ?: Notification.VISIBILITY_PRIVATE,
                 ongoing = sbn.isOngoing,
-                hasActions = hasActions,
-                hasRemoteInput = hasRemoteInput,
+                hasActions = !actions.isNullOrEmpty(),
+                hasRemoteInput = actions?.any { !it.remoteInputs.isNullOrEmpty() } == true,
             )
         }
     }

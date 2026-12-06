@@ -9,7 +9,7 @@ import android.content.Intent
 import android.os.IBinder
 import dev.magina.gateway.mcp.McpServer
 
-/** 前台服务：承载嵌入式 MCP server（顺带满足国产 ROM 保活，spec §10）。 */
+/** 前台服务：承载嵌入式 MCP server。 */
 class GatewayService : Service() {
 
     companion object {
@@ -17,20 +17,16 @@ class GatewayService : Service() {
         private const val NOTIF_ID = 1
         private const val RESUME_AFTER_BOOT = "resume_after_boot"
 
-        var bootChoiceSaveUnconfirmed = false
-            private set
+        var bootChoiceSaveUnconfirmed = false; private set
 
-        fun resumeAfterBoot(context: Context): Boolean =
-            !bootChoiceSaveUnconfirmed && context.getSharedPreferences("gateway", Context.MODE_PRIVATE)
-                .getBoolean(RESUME_AFTER_BOOT, false)
+        fun resumeAfterBoot(context: Context): Boolean = !bootChoiceSaveUnconfirmed &&
+            context.getSharedPreferences("gateway", Context.MODE_PRIVATE).getBoolean(RESUME_AFTER_BOOT, false)
 
         private fun rememberRunChoice(context: Context, enabled: Boolean) {
-            // commit失败时SharedPreferences的内存也可能已变化；UI不能拿它冒充落盘成功。
             bootChoiceSaveUnconfirmed = true
-            check(
-                context.getSharedPreferences("gateway", Context.MODE_PRIVATE)
-                    .edit().putBoolean(RESUME_AFTER_BOOT, enabled).commit(),
-            ) { "网关开机恢复选择保存失败" }
+            check(context.getSharedPreferences("gateway", Context.MODE_PRIVATE).edit().putBoolean(RESUME_AFTER_BOOT, enabled).commit()) {
+                "网关开机恢复选择保存失败"
+            }
             bootChoiceSaveUnconfirmed = false
         }
 
@@ -40,22 +36,15 @@ class GatewayService : Service() {
         }
 
         fun stop(context: Context) {
-            try {
-                rememberRunChoice(context, false)
-            } finally {
-                // 即使保存失败也先停止当前服务；错误仍向调用方报告，不假称下次开机已禁用。
-                context.stopService(Intent(context, GatewayService::class.java))
-            }
+            try { rememberRunChoice(context, false) } finally { context.stopService(Intent(context, GatewayService::class.java)) }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         Gateway.init(this)
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "执行网关", NotificationManager.IMPORTANCE_LOW),
-        )
+        getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(CHANNEL_ID, "执行网关", NotificationManager.IMPORTANCE_LOW))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

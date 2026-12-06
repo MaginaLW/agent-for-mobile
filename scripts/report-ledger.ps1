@@ -1,15 +1,6 @@
 ﻿#Requires -Version 7.5
 <#
-只读聚合 docs/runs/ledger.csv，按任务类别输出成功率、耗时与 token 统计基线。
-用法：
-  scripts/report-ledger.ps1
-  scripts/report-ledger.ps1 -Since 2026-11-18
-  scripts/report-ledger.ps1 -Brain all -Json
-  scripts/report-ledger.ps1 -ByMacro
-  scripts/report-ledger.ps1 -ByStage
-  scripts/report-ledger.ps1 -RecentDays 14 -ByStage
-  scripts/report-ledger.ps1 -ByPeriod daily
-  scripts/report-ledger.ps1 -ByPeriod weekly -Since 2026-11-24
+只读聚合 docs/runs/ledger.csv，按任务类别/宏/阶段/周期输出成功率、耗时与 token 统计基线。
 #>
 [CmdletBinding()]
 param(
@@ -28,11 +19,8 @@ Set-StrictMode -Version 3.0
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-function Get-LedgerTaskCategory {
-    param([Parameter(Mandatory)][AllowEmptyString()][string]$Slug)
-
-    $s = $Slug.ToLowerInvariant()
-    switch -Regex ($s) {
+function Get-LedgerTaskCategory([Parameter(Mandatory)][AllowEmptyString()][string]$Slug) {
+    switch -Regex ($Slug.ToLowerInvariant()) {
         '^skill-macro|^macro-|^m3-' { return 'macro' }
         'xhs' { return 'xhs' }
         'taobao|jd-' { return 'taobao_jd' }
@@ -45,11 +33,8 @@ function Get-LedgerTaskCategory {
     }
 }
 
-function Get-LedgerMacroSubcategory {
-    param([Parameter(Mandatory)][AllowEmptyString()][string]$Slug)
-
-    $s = $Slug.ToLowerInvariant()
-    switch -Regex ($s) {
+function Get-LedgerMacroSubcategory([Parameter(Mandatory)][AllowEmptyString()][string]$Slug) {
+    switch -Regex ($Slug.ToLowerInvariant()) {
         'xhs' { return 'macro:xhs' }
         'taobao' { return 'macro:taobao' }
         'wechat' { return 'macro:wechat' }
@@ -63,356 +48,146 @@ function Get-LedgerMacroSubcategory {
 }
 
 function Get-LedgerFailureBucket {
-    param(
-        [AllowNull()][AllowEmptyString()][string]$Result = '',
-        [AllowNull()][AllowEmptyString()][string]$FailReason = '',
-        [AllowNull()][AllowEmptyString()][string]$Slug = '',
-        [AllowNull()][AllowEmptyString()][string]$Note = ''
-    )
-
+    param([AllowNull()][AllowEmptyString()][string]$Result = '', [AllowNull()][AllowEmptyString()][string]$FailReason = '',
+          [AllowNull()][AllowEmptyString()][string]$Slug = '', [AllowNull()][AllowEmptyString()][string]$Note = '')
     $res = if ($null -eq $Result) { '' } else { $Result.Trim().ToLowerInvariant() }
-    if ($res -in @('success', 'pass', 'paused')) {
-        return ''
-    }
-
-    $reason = if ($null -eq $FailReason) { '' } else { $FailReason.Trim().ToLowerInvariant() }
+    if ($res -in @('success','pass','paused')) { return '' }
+    $r = if ($null -eq $FailReason) { '' } else { $FailReason.Trim().ToLowerInvariant() }
     $s = if ($null -eq $Slug) { '' } else { $Slug.Trim() }
     $n = if ($null -eq $Note) { '' } else { $Note.Trim() }
-
-    if ($reason -in @('safety-denied', 'confirm-timeout', 'stale-context')) {
-        return 'policy_refusal'
-    }
-    if ($reason -ceq 'perm-missing' -and (
-        $s -match '(?i)(?:^|[-_])(neg|unauth|revoked|deny|stage6b3a)(?:[-_]|$)' -or
-        $n -match '(?i)\bneg\b|expected-refusal'
-    )) {
-        return 'policy_refusal'
-    }
-    if ($res -ceq 'timeout' -or
-        $reason -in @('dispatch-timeout', 'in-flight-tool-interrupted', 'mcp-transport-failure') -or
-        $n -match '(?i)in-flight-tool-interrupted|mcp-transport-failure') {
-        return 'unknown_interrupted'
-    }
+    if ($r -in @('safety-denied','confirm-timeout','stale-context')) { return 'policy_refusal' }
+    if ($r -ceq 'perm-missing' -and ($s -match '(?i)(?:^|[-_])(neg|unauth|revoked|deny|stage6b3a)(?:[-_]|$)' -or $n -match '(?i)\bneg\b|expected-refusal')) { return 'policy_refusal' }
+    if ($res -ceq 'timeout' -or $r -in @('dispatch-timeout','in-flight-tool-interrupted','mcp-transport-failure') -or $n -match '(?i)in-flight-tool-interrupted|mcp-transport-failure') { return 'unknown_interrupted' }
     return 'runtime_failure'
 }
 
-function Get-LedgerStageTag {
-    param([Parameter(Mandatory)][AllowEmptyString()][string]$Slug)
-
-    $s = $Slug.ToLowerInvariant()
-    if ($s -match '^(stage\d+(?:[a-z]\d*)*)(?:[-_]|$)') {
-        return $Matches[1]
-    }
+function Get-LedgerStageTag([Parameter(Mandatory)][AllowEmptyString()][string]$Slug) {
+    if ($Slug.ToLowerInvariant() -match '^(stage\d+(?:[a-z]\d*)*)(?:[-_]|$)') { return $Matches[1] }
     return ''
 }
 
 function Get-LedgerPeriodKey {
-    param(
-        [AllowNull()][AllowEmptyString()][string]$RawTime,
-        [Parameter(Mandatory)][ValidateSet('daily', 'weekly')][string]$Period
-    )
-
+    param([AllowNull()][AllowEmptyString()][string]$RawTime, [Parameter(Mandatory)][ValidateSet('daily','weekly')][string]$Period)
     if ([string]::IsNullOrWhiteSpace($RawTime)) { return 'unknown' }
     $dt = [DateTimeOffset]::MinValue
-    if (-not [DateTimeOffset]::TryParse(
-            $RawTime.Trim(),
-            [Globalization.CultureInfo]::InvariantCulture,
-            [Globalization.DateTimeStyles]::AllowWhiteSpaces,
-            [ref]$dt)) {
-        return 'unknown'
-    }
-    if ($Period -ceq 'daily') {
-        return $dt.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-    }
-    $isoYear = [Globalization.ISOWeek]::GetYear($dt.DateTime)
-    $isoWeek = [Globalization.ISOWeek]::GetWeekOfYear($dt.DateTime)
-    return ("{0:D4}-W{1:D2}" -f $isoYear, $isoWeek)
+    if (-not [DateTimeOffset]::TryParse($RawTime.Trim(), [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AllowWhiteSpaces, [ref]$dt)) { return 'unknown' }
+    if ($Period -ceq 'daily') { return $dt.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) }
+    return ("{0:D4}-W{1:D2}" -f [Globalization.ISOWeek]::GetYear($dt.DateTime), [Globalization.ISOWeek]::GetWeekOfYear($dt.DateTime))
 }
 
-function Try-ParseLedgerNumber {
-    param([AllowNull()][AllowEmptyString()][string]$Raw)
-
+function Try-ParseLedgerNumber([AllowNull()][AllowEmptyString()][string]$Raw) {
     if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
-    $val = 0.0
-    if ([double]::TryParse($Raw.Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$val)) {
-        return $val
-    }
+    $v = 0.0
+    if ([double]::TryParse($Raw.Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { return $v }
     return $null
 }
 
-function Get-LedgerMedian {
-    param([double[]]$Values)
-
+function Get-LedgerMedian([double[]]$Values) {
     if ($null -eq $Values -or $Values.Count -eq 0) { return $null }
-    $sorted = @($Values | Sort-Object)
-    $mid = [int][Math]::Floor($sorted.Count / 2)
-    if (($sorted.Count % 2) -eq 1) {
-        return [Math]::Round($sorted[$mid], 2)
-    }
-    return [Math]::Round((($sorted[$mid - 1] + $sorted[$mid]) / 2.0), 2)
+    $s = @($Values | Sort-Object); $m = [int][Math]::Floor($s.Count / 2)
+    if (($s.Count % 2) -eq 1) { return [Math]::Round($s[$m], 2) }
+    return [Math]::Round((($s[$m - 1] + $s[$m]) / 2.0), 2)
 }
 
 function Get-LedgerGroupStats {
-    param(
-        [Parameter(Mandatory)][string]$Name,
-        [AllowEmptyCollection()][object[]]$Rows
-    )
-
-    $list = @($Rows)
-    $total = $list.Count
-    $success = @($list | Where-Object { $_.result -ceq 'success' -or $_.result -ceq 'pass' }).Count
+    param([Parameter(Mandatory)][string]$Name, [AllowEmptyCollection()][object[]]$Rows)
+    $list = @($Rows); $total = $list.Count
+    $ok = @($list | Where-Object { $_.result -ceq 'success' -or $_.result -ceq 'pass' }).Count
     $fail = @($list | Where-Object { $_.result -ceq 'fail' }).Count
     $paused = @($list | Where-Object { $_.result -ceq 'paused' }).Count
-    $timeout = @($list | Where-Object { $_.result -ceq 'timeout' }).Count
-    $preflight = @($list | Where-Object { $_.result -ceq 'preflight-fail' }).Count
-    $other = $total - $success - $fail - $paused - $timeout - $preflight
-
-    $durs = [Collections.Generic.List[double]]::new()
-    $inToks = [Collections.Generic.List[double]]::new()
-    $outToks = [Collections.Generic.List[double]]::new()
-    $uncachedInToks = [Collections.Generic.List[double]]::new()
-    $cacheRatios = [Collections.Generic.List[double]]::new()
-    [double]$inSum = 0.0
-    [double]$outSum = 0.0
-    [double]$cacheReadSum = 0.0
-    [double]$uncachedInSum = 0.0
-    $policyRefusal = 0
-    $runtimeFailure = 0
-    $unknownInterrupted = 0
+    $to = @($list | Where-Object { $_.result -ceq 'timeout' }).Count
+    $pf = @($list | Where-Object { $_.result -ceq 'preflight-fail' }).Count
+    $durs = [Collections.Generic.List[double]]::new(); $inL = [Collections.Generic.List[double]]::new()
+    $outL = [Collections.Generic.List[double]]::new(); $uncL = [Collections.Generic.List[double]]::new(); $crL = [Collections.Generic.List[double]]::new()
+    [double]$inSum = 0; [double]$outSum = 0; [double]$crSum = 0; [double]$uncSum = 0
+    $polRef = 0; $rtFail = 0; $unkInt = 0
+    $gp = { param($o,$k) $p = $o.PSObject.Properties[$k]; if ($null -ne $p -and $null -ne $p.Value) { [string]$p.Value } else { '' } }
 
     foreach ($row in $list) {
-        $resStr = if ($null -ne $row.PSObject.Properties['result'] -and $null -ne $row.result) { [string]$row.result } else { '' }
-        $frStr = if ($null -ne $row.PSObject.Properties['fail_reason'] -and $null -ne $row.fail_reason) { [string]$row.fail_reason } else { '' }
-        $slugStr = if ($null -ne $row.PSObject.Properties['slug'] -and $null -ne $row.slug) { [string]$row.slug } else { '' }
-        $noteStr = if ($null -ne $row.PSObject.Properties['note'] -and $null -ne $row.note) { [string]$row.note } else { '' }
-        $bucket = Get-LedgerFailureBucket -Result $resStr -FailReason $frStr -Slug $slugStr -Note $noteStr
-        switch ($bucket) {
-            'policy_refusal' { $policyRefusal++ }
-            'runtime_failure' { $runtimeFailure++ }
-            'unknown_interrupted' { $unknownInterrupted++ }
+        switch (Get-LedgerFailureBucket -Result (& $gp $row 'result') -FailReason (& $gp $row 'fail_reason') -Slug (& $gp $row 'slug') -Note (& $gp $row 'note')) {
+            'policy_refusal' { $polRef++ }; 'runtime_failure' { $rtFail++ }; 'unknown_interrupted' { $unkInt++ }
         }
-
-        $d = Try-ParseLedgerNumber $row.dur_s
-        if ($null -ne $d) { $durs.Add($d) }
-        $inV = Try-ParseLedgerNumber $row.in_tok
-        if ($null -ne $inV) {
-            $inToks.Add($inV)
-            $inSum += $inV
-            $cr = Try-ParseLedgerNumber $row.cache_read
-            $crVal = if ($null -ne $cr -and $cr -ge 0) { $cr } else { 0.0 }
-            $cacheReadSum += $crVal
-            $uncachedVal = [Math]::Max(0.0, $inV - $crVal)
-            $uncachedInToks.Add($uncachedVal)
-            $uncachedInSum += $uncachedVal
-            if ($null -ne $cr -and $inV -gt 0) {
-                $cacheRatios.Add($cr / $inV)
-            }
+        $d = Try-ParseLedgerNumber $row.dur_s; if ($null -ne $d) { $durs.Add($d) }
+        $iv = Try-ParseLedgerNumber $row.in_tok
+        if ($null -ne $iv) {
+            $inL.Add($iv); $inSum += $iv
+            $cr = Try-ParseLedgerNumber $row.cache_read; $crv = if ($null -ne $cr -and $cr -ge 0) { $cr } else { 0.0 }
+            $crSum += $crv; $uv = [Math]::Max(0.0, $iv - $crv); $uncL.Add($uv); $uncSum += $uv
+            if ($null -ne $cr -and $iv -gt 0) { $crL.Add($cr / $iv) }
         }
-        $outV = Try-ParseLedgerNumber $row.out_tok
-        if ($null -ne $outV) {
-            $outToks.Add($outV)
-            $outSum += $outV
-        }
+        $ov = Try-ParseLedgerNumber $row.out_tok; if ($null -ne $ov) { $outL.Add($ov); $outSum += $ov }
     }
-
-    $successRate = if ($total -gt 0) { [Math]::Round(($success * 100.0) / $total, 1) } else { 0.0 }
-    $opDenom = $total - $policyRefusal
-    $opSuccessRate = if ($opDenom -gt 0) { [Math]::Round(($success * 100.0) / $opDenom, 1) } else { 0.0 }
-    $avgDur = if ($durs.Count -gt 0) { [Math]::Round((($durs | Measure-Object -Average).Average), 1) } else { $null }
-    $medDur = Get-LedgerMedian $durs.ToArray()
-    $totalIn = if ($inToks.Count -gt 0) { [int64][Math]::Round($inSum, 0) } else { [int64]0 }
-    $totalOut = if ($outToks.Count -gt 0) { [int64][Math]::Round($outSum, 0) } else { [int64]0 }
-    $totalCacheRead = if ($inToks.Count -gt 0) { [int64][Math]::Round($cacheReadSum, 0) } else { [int64]0 }
-    $totalUncachedIn = if ($uncachedInToks.Count -gt 0) { [int64][Math]::Round($uncachedInSum, 0) } else { [int64]0 }
-    $avgIn = if ($inToks.Count -gt 0) { [int64][Math]::Round((($inToks | Measure-Object -Average).Average), 0) } else { $null }
-    $avgUncachedIn = if ($uncachedInToks.Count -gt 0) { [int64][Math]::Round((($uncachedInToks | Measure-Object -Average).Average), 0) } else { $null }
-    $avgOut = if ($outToks.Count -gt 0) { [int64][Math]::Round((($outToks | Measure-Object -Average).Average), 0) } else { $null }
-    $avgCacheRate = if ($cacheRatios.Count -gt 0) { [Math]::Round((($cacheRatios | Measure-Object -Average).Average) * 100.0, 1) } else { $null }
-
+    $opDen = $total - $polRef
+    $avgInt = { param($l) if ($l.Count -gt 0) { [int64][Math]::Round((($l | Measure-Object -Average).Average), 0) } else { $null } }
     return [pscustomobject]@{
-        category = $Name
-        runs = $total
-        success = $success
-        fail = $fail
-        paused = $paused
-        timeout = $timeout
-        preflight_fail = $preflight
-        other = $other
-        policy_refusal = $policyRefusal
-        runtime_failure = $runtimeFailure
-        unknown_interrupted = $unknownInterrupted
-        success_rate_pct = $successRate
-        operational_success_rate_pct = $opSuccessRate
-        avg_dur_s = $avgDur
-        median_dur_s = $medDur
-        total_in_tok = $totalIn
-        total_out_tok = $totalOut
-        total_cache_read = $totalCacheRead
-        total_uncached_in_tok = $totalUncachedIn
-        avg_in_tok = $avgIn
-        avg_uncached_in_tok = $avgUncachedIn
-        avg_out_tok = $avgOut
-        avg_cache_hit_pct = $avgCacheRate
+        category=$Name; runs=$total; success=$ok; fail=$fail; paused=$paused; timeout=$to; preflight_fail=$pf
+        other=($total - $ok - $fail - $paused - $to - $pf); policy_refusal=$polRef; runtime_failure=$rtFail; unknown_interrupted=$unkInt
+        success_rate_pct=$(if ($total -gt 0) { [Math]::Round(($ok * 100.0) / $total, 1) } else { 0.0 })
+        operational_success_rate_pct=$(if ($opDen -gt 0) { [Math]::Round(($ok * 100.0) / $opDen, 1) } else { 0.0 })
+        avg_dur_s=$(if ($durs.Count -gt 0) { [Math]::Round((($durs | Measure-Object -Average).Average), 1) } else { $null })
+        median_dur_s=(Get-LedgerMedian $durs.ToArray())
+        total_in_tok=$(if ($inL.Count -gt 0) { [int64][Math]::Round($inSum, 0) } else { [int64]0 })
+        total_out_tok=$(if ($outL.Count -gt 0) { [int64][Math]::Round($outSum, 0) } else { [int64]0 })
+        total_cache_read=$(if ($inL.Count -gt 0) { [int64][Math]::Round($crSum, 0) } else { [int64]0 })
+        total_uncached_in_tok=$(if ($uncL.Count -gt 0) { [int64][Math]::Round($uncSum, 0) } else { [int64]0 })
+        avg_in_tok=(& $avgInt $inL); avg_uncached_in_tok=(& $avgInt $uncL); avg_out_tok=(& $avgInt $outL)
+        avg_cache_hit_pct=$(if ($crL.Count -gt 0) { [Math]::Round((($crL | Measure-Object -Average).Average) * 100.0, 1) } else { $null })
     }
 }
 
 function Get-LedgerReportData {
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$Path,
-        [string]$SinceDate = '',
-        [ValidateRange(0, 3650)][int]$RecentDays = 0,
-        [string]$BrainFilter = 'codex',
-        [ValidateSet('', 'daily', 'weekly')][string]$Period = '',
-        [Nullable[DateTime]]$ReferenceDate = $null
-    )
+    param([Parameter(Mandatory)][string]$Path, [string]$SinceDate = '', [ValidateRange(0, 3650)][int]$RecentDays = 0,
+          [string]$BrainFilter = 'codex', [ValidateSet('', 'daily', 'weekly')][string]$Period = '', [Nullable[DateTime]]$ReferenceDate = $null)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "找不到台账文件：$Path" }
+    if ($RecentDays -gt 0 -and -not [string]::IsNullOrWhiteSpace($SinceDate)) { throw '不能同时指定 -Since 与 -RecentDays，请二选一。' }
+    if (-not [string]::IsNullOrWhiteSpace($SinceDate) -and $SinceDate -notmatch '^\d{4}-\d{2}-\d{2}$') { throw "Since 日期格式须为 YYYY-MM-DD：$SinceDate" }
+    $ref = if ($null -ne $ReferenceDate) { [DateTime]$ReferenceDate } else { [DateTime]::Now }
+    $effSince = if ($RecentDays -gt 0) { $ref.Date.AddDays(-($RecentDays - 1)).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) } else { $SinceDate }
 
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "找不到台账文件：$Path"
+    $raw = @(Import-Csv -LiteralPath $Path -Encoding utf8)
+    $filtered = @($raw | Where-Object {
+        ($BrainFilter -ceq 'all' -or ([string]$_.brain) -ceq $BrainFilter) -and
+        ([string]::IsNullOrWhiteSpace($effSince) -or (([string]$_.time) -match '^\d{4}-\d{2}-\d{2}' -and ([string]$_.time).Substring(0, 10) -ge $effSince))
+    })
+    $addTo = { param($map,$k,$v) if (-not $map.ContainsKey($k)) { $map[$k] = [Collections.Generic.List[object]]::new() }; $map[$k].Add($v) }
+    $gCat = @{}; $gMac = @{}; $gStg = @{}; $gPer = @{}
+    foreach ($r in $filtered) {
+        $sl = [string]$r.slug; $cat = Get-LedgerTaskCategory $sl
+        & $addTo $gCat $cat $r
+        if ($cat -ceq 'macro') { & $addTo $gMac (Get-LedgerMacroSubcategory $sl) $r }
+        $st = Get-LedgerStageTag $sl; if ($st) { & $addTo $gStg $st $r }
+        if ($Period) { & $addTo $gPer (Get-LedgerPeriodKey -RawTime ([string]$r.time) -Period $Period) $r }
     }
-    if ($RecentDays -gt 0 -and -not [string]::IsNullOrWhiteSpace($SinceDate)) {
-        throw '不能同时指定 -Since 与 -RecentDays，请二选一。'
-    }
-    if (-not [string]::IsNullOrWhiteSpace($SinceDate) -and $SinceDate -notmatch '^\d{4}-\d{2}-\d{2}$') {
-        throw "Since 日期格式须为 YYYY-MM-DD：$SinceDate"
-    }
-
-    $refDate = if ($null -ne $ReferenceDate) { [DateTime]$ReferenceDate } else { [DateTime]::Now }
-    $effectiveSince = $SinceDate
-    if ($RecentDays -gt 0) {
-        $effectiveSince = $refDate.Date.AddDays(-($RecentDays - 1)).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
-    }
-
-    $rawRows = @(Import-Csv -LiteralPath $Path -Encoding utf8)
-    $filtered = [Collections.Generic.List[object]]::new()
-    foreach ($row in $rawRows) {
-        if ($BrainFilter -cne 'all' -and ([string]$row.brain) -cne $BrainFilter) { continue }
-        $t = [string]$row.time
-        if (-not [string]::IsNullOrWhiteSpace($effectiveSince)) {
-            if ($t -notmatch '^\d{4}-\d{2}-\d{2}') { continue }
-            if ($t.Substring(0, 10) -lt $effectiveSince) { continue }
-        }
-        $filtered.Add($row)
-    }
-
-    $order = @('xhs', 'taobao_jd', 'bluetooth', 'wechat', 'p0', 'bili', 'macro', 'stage6', 'other')
-    $grouped = @{}
-    foreach ($cat in $order) { $grouped[$cat] = [Collections.Generic.List[object]]::new() }
-
-    $macroOrder = @('macro:xhs', 'macro:taobao', 'macro:wechat', 'macro:jd', 'macro:bili', 'macro:system', 'macro:social', 'macro:batch', 'macro:other')
-    $macroGrouped = @{}
-    foreach ($sub in $macroOrder) { $macroGrouped[$sub] = [Collections.Generic.List[object]]::new() }
-
-    $stageGrouped = @{}
-
-    foreach ($row in $filtered) {
-        $slug = [string]$row.slug
-        $cat = Get-LedgerTaskCategory $slug
-        $grouped[$cat].Add($row)
-        if ($cat -ceq 'macro') {
-            $sub = Get-LedgerMacroSubcategory $slug
-            $macroGrouped[$sub].Add($row)
-        }
-        $stageTag = Get-LedgerStageTag $slug
-        if (-not [string]::IsNullOrWhiteSpace($stageTag)) {
-            if (-not $stageGrouped.ContainsKey($stageTag)) {
-                $stageGrouped[$stageTag] = [Collections.Generic.List[object]]::new()
-            }
-            $stageGrouped[$stageTag].Add($row)
-        }
-    }
-
-    $categories = [Collections.Generic.List[object]]::new()
-    foreach ($cat in $order) {
-        if ($grouped[$cat].Count -gt 0) {
-            $categories.Add((Get-LedgerGroupStats -Name $cat -Rows $grouped[$cat].ToArray()))
-        }
-    }
-
-    $macroBreakdown = [Collections.Generic.List[object]]::new()
-    foreach ($sub in $macroOrder) {
-        if ($macroGrouped[$sub].Count -gt 0) {
-            $macroBreakdown.Add((Get-LedgerGroupStats -Name $sub -Rows $macroGrouped[$sub].ToArray()))
-        }
-    }
-
-    $stageBreakdown = [Collections.Generic.List[object]]::new()
-    foreach ($stageName in @($stageGrouped.Keys | Sort-Object)) {
-        $stageBreakdown.Add((Get-LedgerGroupStats -Name $stageName -Rows $stageGrouped[$stageName].ToArray()))
-    }
-
-    $periodBreakdown = [Collections.Generic.List[object]]::new()
-    if (-not [string]::IsNullOrWhiteSpace($Period)) {
-        $periodGrouped = @{}
-        foreach ($row in $filtered) {
-            $key = Get-LedgerPeriodKey -RawTime ([string]$row.time) -Period $Period
-            if (-not $periodGrouped.ContainsKey($key)) {
-                $periodGrouped[$key] = [Collections.Generic.List[object]]::new()
-            }
-            $periodGrouped[$key].Add($row)
-        }
-        $sortedKeys = @($periodGrouped.Keys | Sort-Object -Property @{
-            Expression = { if ($_ -ceq 'unknown') { 1 } else { 0 } }
-            Ascending = $true
-        }, @{
-            Expression = { $_ }
-            Ascending = $true
-        })
-        foreach ($k in $sortedKeys) {
-            $periodBreakdown.Add((Get-LedgerGroupStats -Name $k -Rows $periodGrouped[$k].ToArray()))
-        }
-    }
-
-    $failReasons = @($filtered |
-        Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.fail_reason) } |
-        Group-Object fail_reason |
+    $build = { param($map,$keys) @($keys | Where-Object { $map.ContainsKey($_) -and $map[$_].Count -gt 0 } | ForEach-Object { Get-LedgerGroupStats -Name $_ -Rows $map[$_].ToArray() }) }
+    $perKeys = @($gPer.Keys | Sort-Object -Property @{ Expression = { if ($_ -ceq 'unknown') { 1 } else { 0 } } }, @{ Expression = { $_ } })
+    $failReasons = @($filtered | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.fail_reason) } | Group-Object fail_reason |
         Sort-Object -Property @{ Expression = 'Count'; Descending = $true }, @{ Expression = 'Name'; Ascending = $true } |
         ForEach-Object { [pscustomobject]@{ fail_reason = $_.Name; count = $_.Count } })
 
     return [pscustomobject]@{
-        since = $effectiveSince
-        recent_days = $RecentDays
-        brain = $BrainFilter
-        total_rows = $rawRows.Count
-        matched_rows = $filtered.Count
-        overall = Get-LedgerGroupStats -Name 'overall' -Rows $filtered.ToArray()
-        categories = $categories.ToArray()
-        macro_breakdown = $macroBreakdown.ToArray()
-        stage_breakdown = $stageBreakdown.ToArray()
-        period_breakdown = $periodBreakdown.ToArray()
-        fail_reasons = $failReasons
+        since=$effSince; recent_days=$RecentDays; brain=$BrainFilter; total_rows=$raw.Count; matched_rows=$filtered.Count
+        overall=(Get-LedgerGroupStats -Name 'overall' -Rows $filtered)
+        categories=(& $build $gCat @('xhs','taobao_jd','bluetooth','wechat','p0','bili','macro','stage6','other'))
+        macro_breakdown=(& $build $gMac @('macro:xhs','macro:taobao','macro:wechat','macro:jd','macro:bili','macro:system','macro:social','macro:batch','macro:other'))
+        stage_breakdown=(& $build $gStg @($gStg.Keys | Sort-Object))
+        period_breakdown=(& $build $gPer $perKeys)
+        fail_reasons=$failReasons
     }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
-    $repoRoot = Split-Path $PSScriptRoot -Parent
-    $targetPath = if ([string]::IsNullOrWhiteSpace($LedgerPath)) {
-        Join-Path $repoRoot 'docs\runs\ledger.csv'
-    } else {
-        $LedgerPath
-    }
-    $report = Get-LedgerReportData -Path $targetPath -SinceDate $Since -RecentDays $RecentDays -BrainFilter $Brain -Period $ByPeriod
-    if ($Json) {
-        $report | ConvertTo-Json -Depth 6
-        exit 0
-    }
-    Write-Host ("Ledger 统计（brain={0}, since={1}, matched={2}/{3}）" -f $report.brain, $(if ($report.since) { $report.since } else { 'all' }), $report.matched_rows, $report.total_rows) -ForegroundColor Cyan
-    $rowsToPrint = @($report.categories) + @($report.overall)
-    $rowsToPrint | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, operational_success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_uncached_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
-    if ($ByMacro -and $report.macro_breakdown.Count -gt 0) {
-        Write-Host '宏细分统计：' -ForegroundColor Cyan
-        $report.macro_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, operational_success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_uncached_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
-    }
-    if ($ByStage -and $report.stage_breakdown.Count -gt 0) {
-        Write-Host '阶段细分统计：' -ForegroundColor Cyan
-        $report.stage_breakdown | Format-Table category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, operational_success_rate_pct, avg_dur_s, median_dur_s, avg_in_tok, avg_uncached_in_tok, avg_cache_hit_pct, avg_out_tok -AutoSize
-    }
-    if (-not [string]::IsNullOrWhiteSpace($ByPeriod) -and $report.period_breakdown.Count -gt 0) {
+    $target = if ($LedgerPath) { $LedgerPath } else { Join-Path (Split-Path $PSScriptRoot -Parent) 'docs\runs\ledger.csv' }
+    $rep = Get-LedgerReportData -Path $target -SinceDate $Since -RecentDays $RecentDays -BrainFilter $Brain -Period $ByPeriod
+    if ($Json) { $rep | ConvertTo-Json -Depth 6; exit 0 }
+    $cols = @('category','runs','success','fail','paused','timeout','preflight_fail','success_rate_pct','operational_success_rate_pct','avg_dur_s','median_dur_s','avg_in_tok','avg_uncached_in_tok','avg_cache_hit_pct','avg_out_tok')
+    Write-Host ("Ledger 统计（brain={0}, since={1}, matched={2}/{3}）" -f $rep.brain, $(if ($rep.since) { $rep.since } else { 'all' }), $rep.matched_rows, $rep.total_rows) -ForegroundColor Cyan
+    (@($rep.categories) + @($rep.overall)) | Format-Table -Property $cols -AutoSize
+    if ($ByMacro -and $rep.macro_breakdown.Count -gt 0) { Write-Host '宏细分统计：' -ForegroundColor Cyan; $rep.macro_breakdown | Format-Table -Property $cols -AutoSize }
+    if ($ByStage -and $rep.stage_breakdown.Count -gt 0) { Write-Host '阶段细分统计：' -ForegroundColor Cyan; $rep.stage_breakdown | Format-Table -Property $cols -AutoSize }
+    if ($ByPeriod -and $rep.period_breakdown.Count -gt 0) {
         Write-Host ("周期趋势统计（{0}）：" -f $ByPeriod) -ForegroundColor Cyan
-        $report.period_breakdown | Select-Object category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, total_in_tok, avg_in_tok, avg_cache_hit_pct, avg_dur_s, median_dur_s | Format-Table -AutoSize
+        $rep.period_breakdown | Select-Object category, runs, success, fail, paused, timeout, preflight_fail, success_rate_pct, total_in_tok, avg_in_tok, avg_cache_hit_pct, avg_dur_s, median_dur_s | Format-Table -AutoSize
     }
-    if ($report.fail_reasons.Count -gt 0) {
-        Write-Host '失败原因分布：' -ForegroundColor DarkGray
-        $report.fail_reasons | Format-Table fail_reason, count -AutoSize
-    }
+    if ($rep.fail_reasons.Count -gt 0) { Write-Host '失败原因分布：' -ForegroundColor DarkGray; $rep.fail_reasons | Format-Table fail_reason, count -AutoSize }
 }

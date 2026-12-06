@@ -1,8 +1,6 @@
 package dev.magina.gateway.ime
 
-import android.graphics.Matrix
-import android.graphics.PointF
-import android.graphics.RectF
+import android.annotation.SuppressLint
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.SystemClock
@@ -13,63 +11,153 @@ import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
-import androidx.annotation.RequiresApi
 import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+
+internal data class FloatPoint(val x: Float, val y: Float) {
+    val isFinite: Boolean get() = x.isFinite() && y.isFinite()
+}
+
+internal data class FloatRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val isFinite: Boolean get() = left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite()
+    val isFiniteAndNonEmpty: Boolean get() = isFinite && left < right && top < bottom
+}
+
+/** 与 Android SkMatrix (3x3 行主序) 对齐的纯 Kotlin 仿射矩阵。 */
+internal class AffineMatrix2D(values: FloatArray) {
+    val values: FloatArray = values.copyOf()
+    init { require(this.values.size == 9) { "Matrix must have 9 elements" } }
+
+    val isFinite: Boolean get() = values.all(Float::isFinite)
+    val isAffine: Boolean get() = isFinite && values[6] == 0f && values[7] == 0f && values[8] == 1f
+    val determinant: Double get() = values[0].toDouble() * values[4].toDouble() - values[1].toDouble() * values[3].toDouble()
+    val isInvertible: Boolean get() = isAffine && determinant.isFinite() && abs(determinant) > 1e-9
+    val isIdentity: Boolean get() = values[0] == 1f && values[1] == 0f && values[2] == 0f &&
+        values[3] == 0f && values[4] == 1f && values[5] == 0f && values[6] == 0f && values[7] == 0f && values[8] == 1f
+
+    fun mapPoint(x: Float, y: Float): FloatPoint? {
+        if (!isAffine || !x.isFinite() || !y.isFinite()) return null
+        return FloatPoint(values[0] * x + values[1] * y + values[2], values[3] * x + values[4] * y + values[5]).takeIf { it.isFinite }
+    }
+
+    fun mapRect(rect: FloatRect): FloatRect? {
+        if (!isAffine || !rect.isFiniteAndNonEmpty) return null
+        val pts = listOf(
+            mapPoint(rect.left, rect.top), mapPoint(rect.right, rect.top),
+            mapPoint(rect.left, rect.bottom), mapPoint(rect.right, rect.bottom),
+        ).map { it ?: return null }
+        return FloatRect(pts.minOf { it.x }, pts.minOf { it.y }, pts.maxOf { it.x }, pts.maxOf { it.y }).takeIf { it.isFiniteAndNonEmpty }
+    }
+
+    fun origin(): FloatPoint? = mapPoint(0f, 0f)
+
+    companion object {
+        fun translation(dx: Float, dy: Float) = AffineMatrix2D(floatArrayOf(1f, 0f, dx, 0f, 1f, dy, 0f, 0f, 1f))
+        fun scaleAndTranslate(sx: Float, sy: Float, dx: Float, dy: Float) = AffineMatrix2D(floatArrayOf(sx, 0f, dx, 0f, sy, dy, 0f, 0f, 1f))
+        fun identity() = translation(0f, 0f)
+    }
+}
+
+internal enum class CursorUpdateRequestMode(val wireName: String) {
+    FILTERED_2ARG("filtered_2arg"),
+    LEGACY_1ARG("legacy_1arg"),
+    LEGACY_1ARG_AFTER_EMPTY_FILTERED("legacy_1arg_after_empty_filtered"),
+}
+
+internal data class RawCursorAnchorData(
+    val matrixValues: FloatArray,
+    val localEditorBounds: FloatRect? = null,
+    val insertionMarkerHorizontal: Float = Float.NaN,
+    val insertionMarkerTop: Float = Float.NaN,
+    val insertionMarkerBaseline: Float = Float.NaN,
+    val insertionMarkerBottom: Float = Float.NaN,
+    val insertionMarkerFlags: Int = 0,
+    val localVisibleLineBounds: List<FloatRect> = emptyList(),
+    val hasMatrix: Boolean = true,
+)
+
+internal data class ScreenInsertionMarker(val top: FloatPoint, val baseline: FloatPoint?, val bottom: FloatPoint, val flags: Int) {
+    val hasVisibleRegion: Boolean get() = (flags and FLAG_HAS_VISIBLE_REGION) != 0
+    val hasInvisibleRegion: Boolean get() = (flags and FLAG_HAS_INVISIBLE_REGION) != 0
+    val isRtl: Boolean get() = (flags and FLAG_IS_RTL) != 0
+    val visibility: String get() = when {
+        hasVisibleRegion && hasInvisibleRegion -> "partially_visible"
+        hasVisibleRegion -> "visible"
+        hasInvisibleRegion -> "invisible"
+        else -> "unspecified"
+    }
+    fun segmentBounds() = FloatRect(minOf(top.x, bottom.x), minOf(top.y, bottom.y), maxOf(top.x, bottom.x), maxOf(top.y, bottom.y))
+    companion object {
+        const val FLAG_HAS_VISIBLE_REGION = 1
+        const val FLAG_HAS_INVISIBLE_REGION = 2
+        const val FLAG_IS_RTL = 4
+    }
+}
+
+internal data class ScreenCursorAnchorGeometry(
+    val fieldId: Int,
+    val requestMode: CursorUpdateRequestMode,
+    val matrixOrigin: FloatPoint,
+    val matrixIsIdentity: Boolean,
+    val editorBounds: FloatRect?,
+    val insertionMarker: ScreenInsertionMarker?,
+    val visibleLineBounds: List<FloatRect>,
+    val visibleLineTotalCount: Int,
+) {
+    val usableInsertionMarker: ScreenInsertionMarker? get() = insertionMarker?.takeIf { it.visibility != "invisible" }
+    val hasPrimaryGeometry: Boolean get() = editorBounds != null || usableInsertionMarker != null || visibleLineBounds.isNotEmpty()
+}
+
+internal fun transformCursorAnchor(raw: RawCursorAnchorData, fieldId: Int, requestMode: CursorUpdateRequestMode): ScreenCursorAnchorGeometry? {
+    if (!raw.hasMatrix || raw.matrixValues.size != 9) return null
+    val matrix = AffineMatrix2D(raw.matrixValues)
+    if (!matrix.isInvertible) return null
+    val origin = matrix.origin() ?: return null
+    val editorBounds = raw.localEditorBounds?.takeIf { it.isFiniteAndNonEmpty }?.let(matrix::mapRect)
+    val marker = if (raw.insertionMarkerHorizontal.isFinite() && raw.insertionMarkerTop.isFinite() && raw.insertionMarkerBottom.isFinite()) {
+        val topPt = matrix.mapPoint(raw.insertionMarkerHorizontal, raw.insertionMarkerTop)
+        val bottomPt = matrix.mapPoint(raw.insertionMarkerHorizontal, raw.insertionMarkerBottom)
+        val basePt = if (raw.insertionMarkerBaseline.isFinite()) matrix.mapPoint(raw.insertionMarkerHorizontal, raw.insertionMarkerBaseline) else null
+        if (topPt != null && bottomPt != null) ScreenInsertionMarker(topPt, basePt, bottomPt, raw.insertionMarkerFlags) else null
+    } else null
+    val mapped = mutableListOf<FloatRect>()
+    var validCount = 0
+    for (line in raw.localVisibleLineBounds) {
+        val screen = line.takeIf { it.isFiniteAndNonEmpty }?.let(matrix::mapRect) ?: continue
+        validCount++
+        if (mapped.size < 8) mapped += screen
+    }
+    return ScreenCursorAnchorGeometry(fieldId, requestMode, origin, matrix.isIdentity, editorBounds, marker, mapped, validCount)
+}
+
+internal fun extractRawCursorAnchor(info: CursorAnchorInfo): RawCursorAnchorData? {
+    val values = FloatArray(9).also { (info.matrix ?: return null).getValues(it) }
+    val localBounds = if (Build.VERSION.SDK_INT >= 33) info.editorBoundsInfo?.editorBounds?.let { FloatRect(it.left, it.top, it.right, it.bottom) } else null
+    val localLines = if (Build.VERSION.SDK_INT >= 34) info.visibleLineBounds.mapNotNull { it?.let { r -> FloatRect(r.left, r.top, r.right, r.bottom) } } else emptyList()
+    return RawCursorAnchorData(
+        values, localBounds, info.insertionMarkerHorizontal, info.insertionMarkerTop,
+        info.insertionMarkerBaseline, info.insertionMarkerBottom, info.insertionMarkerFlags, localLines, true,
+    )
+}
 
 internal fun isPasswordInputType(inputType: Int): Boolean =
-    when (inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) {
+    (inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) in setOf(
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
-        InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD -> true
-        else -> false
-    }
-
-/**
- * 仅通过 API 36+ 公开方法读取 AutofillId 存在性与是否虚拟节点，绝不绕过隐藏 API，
- * 也不记录 AutofillId 明文值。
- */
-private fun readAutofillIdMeta(info: EditorInfo): Pair<Boolean?, Boolean?> {
-    if (Build.VERSION.SDK_INT < 36) return null to null
-    val autofillId = try {
-        EditorInfo::class.java.getMethod("getAutofillId").invoke(info)
-    } catch (_: Throwable) {
-        return null to null
-    }
-    if (autofillId == null) return false to null
-    val virtual = try {
-        autofillId.javaClass.getMethod("isVirtual").invoke(autofillId) as? Boolean
-    } catch (_: Throwable) {
-        null
-    }
-    return true to virtual
-}
+        InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+    )
 
 internal class ImeSessionIdGenerator {
-    private val generation = AtomicLong()
-
-    fun next(
-        packageName: String?,
-        fieldId: Int,
-        fieldName: String?,
-        inputType: Int,
-        imeOptions: Int,
-    ): String? {
-        val sessionGeneration = generation.incrementAndGet()
+    private val gen = AtomicLong()
+    fun next(packageName: String?, fieldId: Int, fieldName: String?, inputType: Int, imeOptions: Int): String? {
+        val g = gen.incrementAndGet()
         if (packageName.isNullOrBlank()) return null
-        val canonical = listOf(
-            packageName,
-            fieldId,
-            fieldName.orEmpty(),
-            inputType,
-            imeOptions,
-            sessionGeneration,
-        ).joinToString("|")
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(canonical.toByteArray(Charsets.UTF_8))
+            .digest("$packageName|$fieldId|${fieldName.orEmpty()}|$inputType|$imeOptions|$g".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         return "ime|${digest.take(24)}"
     }
@@ -77,116 +165,32 @@ internal class ImeSessionIdGenerator {
 
 private val processImeSessionIds = ImeSessionIdGenerator()
 
-/**
- * 自有 IME（spec §8）：commitText 字面注入——中文/空格/换行/标点一律字面值，
- * 绕开预测引擎（vivo 吞空格、篡改大小写两条实锤的根治方案）。零 UI（不弹自绘键盘）。
- * 切换：pm grant WRITE_SECURE_SETTINGS 后由网关 settings put secure default_input_method，
- * 或 Shizuku `ime set`（M1b）；M1a 手动切换也可用。
- */
+/** 自有零 UI 输入法：commitText 字面注入（绕开预测引擎）与 CursorAnchorInfo 几何观测。 */
 class GatewayIme : InputMethodService() {
-
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
-        val focusedInputId = attribute?.let {
-            processImeSessionIds.next(it.packageName, it.fieldId, it.fieldName, it.inputType, it.imeOptions)
-        }
-        // 会话包名单独留存：它被哈希进 focusedInputId 后就取不回来了，而"这个输入会话
-        // 属于哪个 App"是零 UI IME 下判断会话归属的唯一可用证据（见 knowledge：ime_visible
-        // 在自有 IME 下恒假，不能当活性代理）。只保留包名，不留字段内容。
+        val focusedId = attribute?.let { processImeSessionIds.next(it.packageName, it.fieldId, it.fieldName, it.inputType, it.imeOptions) }
         ImeBridge.startSession(
-            focusedInputId,
-            attribute?.packageName?.toString(),
-            attribute?.let {
-                val (autofillPresent, autofillVirtual) = readAutofillIdMeta(it)
-                val hasHandwritingGestures = if (Build.VERSION.SDK_INT >= 34) {
-                    runCatching { it.supportedHandwritingGestures.isNotEmpty() }.getOrNull()
-                } else {
-                    null
-                }
-                // 只留输入框的 IME 契约（决定 Enter 该怎么送与脱敏诊断），不留 hintText/initialText
-                // 这类可能含用户内容的字段。
-                ImeEditorContract(
-                    inputType = it.inputType,
-                    imeOptions = it.imeOptions,
-                    actionId = it.actionId,
-                    actionLabel = it.actionLabel?.toString(),
-                    fieldId = it.fieldId,
-                    autofillIdPresent = autofillPresent,
-                    autofillIdVirtual = autofillVirtual,
-                    hasSupportedHandwritingGestures = hasHandwritingGestures,
-                )
-            },
+            focusedId, attribute?.packageName?.toString(),
+            attribute?.let { ImeEditorContract(it.inputType, it.imeOptions, it.actionId, it.actionLabel?.toString(), it.fieldId) },
         ) { currentInputConnection }
     }
 
-    override fun onFinishInput() {
-        ImeBridge.finishSession()
-        super.onFinishInput()
-    }
-
-    override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo?) {
-        super.onUpdateCursorAnchorInfo(info)
-        ImeBridge.observeCursorAnchorInfo(currentInputConnection, info)
-    }
-
-    // 不显示输入视图：注入通道不需要可见键盘（也避免键盘弹出高度扰动布局）。
-    // InputMethodService 要求调用父实现；这里只执行其框架评估，最终结果仍固定为 false。
-    override fun onEvaluateInputViewShown(): Boolean {
-        super.onEvaluateInputViewShown()
-        return false
-    }
+    override fun onFinishInput() { ImeBridge.finishSession(); super.onFinishInput() }
+    override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo?) { super.onUpdateCursorAnchorInfo(info); ImeBridge.observeCursorAnchorInfo(currentInputConnection, info) }
+    override fun onEvaluateInputViewShown(): Boolean { super.onEvaluateInputViewShown(); return false }
 }
 
-/**
- * 一次输入会话的身份快照。
- *
- * 自有 IME 零 UI（`onEvaluateInputViewShown=false`），因此**永远不会有可见键盘窗口**，
- * `ime_visible` 不能当作"输入会话是活的"的代理。会话身份本身才是可用证据：
- * 活性（[connected]）、归属（[packageName]）、以及跨聚焦动作的[id]/[generation]变化（新鲜度）。
- */
-data class ImeSessionIdentity(
-    val id: String,
-    val packageName: String?,
-    val connected: Boolean,
-    val generation: Long = 0L,
-) {
-    fun belongsTo(expectedPackage: String): Boolean =
-        connected && packageName == expectedPackage
-}
-
-internal sealed interface EditorOriginResult {
-    data class Available(val point: PointF) : EditorOriginResult
-    enum class Unavailable : EditorOriginResult {
-        NO_INPUT_TARGET, CONTEXT_CHANGED, NO_VERIFIED_GEOMETRY, REQUEST_FAILED, TIMEOUT, UNSUPPORTED_API
-    }
+data class ImeSessionIdentity(val id: String, val packageName: String?, val connected: Boolean, val generation: Long = 0L) {
+    fun belongsTo(expectedPackage: String): Boolean = connected && packageName == expectedPackage
 }
 
 internal sealed interface CursorAnchorProbeResult {
-    data class Received(
-        val geometry: ScreenCursorAnchorGeometry?,
-        val requestMode: CursorUpdateRequestMode,
-        val filteredAccepted: Boolean?,
-        val legacyAccepted: Boolean?,
-    ) : CursorAnchorProbeResult
-
-    data class Declined(
-        val filteredAccepted: Boolean?,
-        val legacyAccepted: Boolean,
-    ) : CursorAnchorProbeResult
-
-    enum class Rejected : CursorAnchorProbeResult {
-        NO_INPUT_TARGET, INPUT_TYPE_NULL, SENSITIVE_FIELD, CONTEXT_CHANGED, BUSY
-    }
+    data class Received(val geometry: ScreenCursorAnchorGeometry?, val requestMode: CursorUpdateRequestMode, val filteredAccepted: Boolean?, val legacyAccepted: Boolean?) : CursorAnchorProbeResult
+    data class Declined(val filteredAccepted: Boolean?, val legacyAccepted: Boolean) : CursorAnchorProbeResult
+    enum class Rejected : CursorAnchorProbeResult { NO_INPUT_TARGET, INPUT_TYPE_NULL, SENSITIVE_FIELD, CONTEXT_CHANGED, BUSY }
 }
 
-/**
- * 当前输入框对 IME 声明的契约——**它决定 Enter 到底该怎么送**。
- *
- * 2026-07-26 真机：`performEditorAction(IME_ACTION_SEND)` 只要连接活着就返回 true，
- * App 完全可以不理会；要判断"这个框能不能靠 Enter 发送"，必须看它自己声明的
- * imeOptions/inputType，而不是看调用返回值。只保留契约字段，不含任何内容。
- */
-/** Enter 的送法。**一次调用只走一条**——两条都试等于冒重复发送。 */
 enum class EnterStrategy { EDITOR_ACTION, KEY_EVENT }
 
 data class ImeEditorContract(
@@ -195,84 +199,31 @@ data class ImeEditorContract(
     val actionId: Int,
     val actionLabel: String?,
     val fieldId: Int = 0,
-    val autofillIdPresent: Boolean? = null,
-    val autofillIdVirtual: Boolean? = null,
-    val hasSupportedHandwritingGestures: Boolean? = null,
 ) {
-    /** `EditorInfo.IME_MASK_ACTION` 取出的动作码。 */
     val actionCode: Int get() = imeOptions and EditorInfo.IME_MASK_ACTION
-
-    /** 置位后 IME 不该提供"回车动作"，此时 `performEditorAction` 基本等于空转。 */
     val noEnterAction: Boolean get() = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+    val multiLine: Boolean get() = (inputType and (InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE)) != 0
+    val enterStrategy: EnterStrategy get() =
+        if (noEnterAction || actionCode == EditorInfo.IME_ACTION_NONE || actionCode == EditorInfo.IME_ACTION_UNSPECIFIED) EnterStrategy.KEY_EVENT
+        else EnterStrategy.EDITOR_ACTION
 
-    /** 多行输入框上的物理回车是换行，不是提交。 */
-    val multiLine: Boolean
-        get() = (inputType and android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0 ||
-            (inputType and android.text.InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE) != 0
-
-    /**
-     * 这一次 Enter 该怎么送。
-     *
-     * **判据是「编辑器有没有宣告可用的回车动作」，不是「是不是多行」**——安卓的约定里，
-     * 单行框声明 `IME_ACTION_SEND` 时软键盘那颗回车键**就是**发送键，正确做法是
-     * `performEditorAction(actionCode)`；回车要不要退化成换行由 `IME_FLAG_NO_ENTER_ACTION`
-     * 表达（多行框通常由框架顺带置上该位），multiLine 本身不是决策位。
-     *
-     * 旧实现把两者接反了：多行才走动作、单行一律发裸按键。后果实锤于 2026-07-31 真机——
-     * 微信聊天框 `imeOptions=0x4`（SEND）、`inputType=0x4001`（单行）、`no_enter_action=false`，
-     * 也就是它**明确宣告了"回车即发送"，而我们恰恰因为它是单行框绕开了这条路**，
-     * 去发了个 KeyEvent，于是消息发不出去（后验正确判 not_sent）。
-     */
-    val enterStrategy: EnterStrategy
-        get() = when {
-            noEnterAction -> EnterStrategy.KEY_EVENT
-            actionCode == EditorInfo.IME_ACTION_NONE ||
-                actionCode == EditorInfo.IME_ACTION_UNSPECIFIED -> EnterStrategy.KEY_EVENT
-            else -> EnterStrategy.EDITOR_ACTION
-        }
-
-    /** 一行诊断摘要，只含契约标志位，不含 hintText/initialText 这类可能带内容的字段。 */
-    fun describe(): String =
-        "action=${actionName()},multiLine=$multiLine,noEnterAction=$noEnterAction," +
-            "inputType=0x%08x,imeOptions=0x%08x".format(inputType, imeOptions)
+    fun describe(): String = "action=${actionName()},multiLine=$multiLine,noEnterAction=$noEnterAction,inputType=0x%08x,imeOptions=0x%08x".format(inputType, imeOptions)
 
     fun actionName(): String = when (actionCode) {
-        EditorInfo.IME_ACTION_UNSPECIFIED -> "unspecified"
-        EditorInfo.IME_ACTION_NONE -> "none"
-        EditorInfo.IME_ACTION_GO -> "go"
-        EditorInfo.IME_ACTION_SEARCH -> "search"
-        EditorInfo.IME_ACTION_SEND -> "send"
-        EditorInfo.IME_ACTION_NEXT -> "next"
-        EditorInfo.IME_ACTION_DONE -> "done"
-        EditorInfo.IME_ACTION_PREVIOUS -> "previous"
+        EditorInfo.IME_ACTION_UNSPECIFIED -> "unspecified"; EditorInfo.IME_ACTION_NONE -> "none"
+        EditorInfo.IME_ACTION_GO -> "go"; EditorInfo.IME_ACTION_SEARCH -> "search"
+        EditorInfo.IME_ACTION_SEND -> "send"; EditorInfo.IME_ACTION_NEXT -> "next"
+        EditorInfo.IME_ACTION_DONE -> "done"; EditorInfo.IME_ACTION_PREVIOUS -> "previous"
         else -> "unknown($actionCode)"
     }
 }
 
-internal data class EditorBoundsSample(val fieldId: Int, val bounds: RectF)
-
-@RequiresApi(34)
-private fun CursorAnchorInfo.screenEditorBounds(): RectF? {
-    val source = editorBoundsInfo?.editorBounds ?: return null
-    fun RectF.valid() = left.isFinite() && top.isFinite() && right.isFinite() && bottom.isFinite() &&
-        left < right && top < bottom
-    if (!source.valid()) return null
-    val transform = matrix
-    if (!transform.isAffine || !transform.invert(Matrix())) return null
-    val screen = RectF(source)
-    transform.mapRect(screen)
-    return screen.takeIf { it.valid() }
-}
-
-/** 网关进程内的 IME 桥：工具实现经它注入文本。 */
+/** 网关进程内 IME 桥：字面提交、契约感知 Enter、CursorAnchorInfo 采集。 */
 object ImeBridge {
     private val sessionLock = Any()
-    private val sessionGenerationCounter = AtomicLong(0L)
-    private var currentGeneration: Long = 0L
+    private val sessionGen = AtomicLong(0L)
+    private var currentGen = 0L
 
-    private data class PendingBounds(
-        val session: ImeSessionIdentity, val connection: InputConnection, val result: CompletableFuture<EditorBoundsSample?>,
-    )
     private class PendingCursorAnchor(
         val session: ImeSessionIdentity,
         val connection: InputConnection,
@@ -283,112 +234,43 @@ object ImeBridge {
         val rawExtractor: (CursorAnchorInfo) -> RawCursorAnchorData?,
     )
 
-    private var pendingBounds: PendingBounds? = null
     private var pendingCursorAnchor: PendingCursorAnchor? = null
-    @Volatile var active: Boolean = false
-        private set
+    @Volatile var active: Boolean = false; private set
     @Volatile private var connection: (() -> InputConnection?)? = null
-    @Volatile var focusedInputId: String? = null
-        private set
+    @Volatile var focusedInputId: String? = null; private set
+    @Volatile var sessionPackage: String? = null; private set
+    @Volatile var editorContract: ImeEditorContract? = null; private set
+    @Volatile var lastEnterChannel: String? = null; private set
 
-    /** 当前输入会话所属的 App 包名（来自 `EditorInfo.packageName`）。 */
-    @Volatile var sessionPackage: String? = null
-        private set
-
-    /** 当前输入框声明的 IME 契约；只读诊断用，决定 Enter 通道该怎么选。 */
-    @Volatile var editorContract: ImeEditorContract? = null
-        private set
-
-    internal fun startSession(
-        focusedInputId: String?,
-        sessionPackage: String?,
-        editorContract: ImeEditorContract?,
-        connection: () -> InputConnection?,
-    ) {
+    internal fun startSession(focusedInputId: String?, sessionPackage: String?, editorContract: ImeEditorContract?, connection: () -> InputConnection?) {
         synchronized(sessionLock) {
-            currentGeneration = sessionGenerationCounter.incrementAndGet()
-            this.connection = connection
-            this.focusedInputId = focusedInputId
-            this.sessionPackage = sessionPackage
-            this.editorContract = editorContract
-            active = true
-            discardPendingBounds()
-            discardPendingCursorAnchor()
+            currentGen = sessionGen.incrementAndGet()
+            this.connection = connection; this.focusedInputId = focusedInputId
+            this.sessionPackage = sessionPackage; this.editorContract = editorContract; active = true
+            discardPending()
         }
     }
 
     internal fun finishSession() {
         synchronized(sessionLock) {
-            currentGeneration = sessionGenerationCounter.incrementAndGet()
-            active = false
-            focusedInputId = null
-            sessionPackage = null
-            editorContract = null
-            connection = null
-            discardPendingBounds()
-            discardPendingCursorAnchor()
+            currentGen = sessionGen.incrementAndGet()
+            active = false; focusedInputId = null; sessionPackage = null; editorContract = null; connection = null
+            discardPending()
         }
     }
 
-    /**
-     * 原子读取会话身份，避免 active/id/package/generation 字段被分别读到不同世代。
-     * 返回 null 表示当前没有活的输入会话。
-     */
     fun session(): ImeSessionIdentity? = synchronized(sessionLock) {
         if (!active) return null
         val id = focusedInputId ?: return null
-        ImeSessionIdentity(id, sessionPackage, connection?.invoke() != null, currentGeneration)
+        ImeSessionIdentity(id, sessionPackage, connection?.invoke() != null, currentGen)
     }
 
     private fun ic(): InputConnection? = if (active) connection?.invoke() else null
 
-    private fun discardPendingBounds() {
-        val prior = pendingBounds
-        pendingBounds = null
-        prior?.result?.complete(null)
+    private fun discardPending() {
+        pendingCursorAnchor?.also { pendingCursorAnchor = null }?.result?.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED)
     }
 
-    private fun discardPendingCursorAnchor() {
-        val prior = pendingCursorAnchor
-        pendingCursorAnchor = null
-        prior?.result?.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED)
-    }
-
-    /** 只请求一次立即回调。调用方超时后取消 future，迟到的回调在本会话中仍由原请求消费。 */
-    @RequiresApi(34)
-    internal fun requestEditorBounds(expected: ImeSessionIdentity, executor: Executor): CompletableFuture<EditorBoundsSample?> {
-        val result = CompletableFuture<EditorBoundsSample?>()
-        executor.execute {
-            val failure = try {
-                val connection = synchronized(sessionLock) {
-                    val current = ic()
-                    val type = editorContract?.inputType ?: InputType.TYPE_NULL
-                    if (current == null || result.isDone || pendingBounds != null || pendingCursorAnchor != null ||
-                        type == InputType.TYPE_NULL || isPasswordInputType(type) || session() != expected) null
-                    else {
-                        pendingBounds = PendingBounds(expected, current, result)
-                        current
-                    }
-                }
-                val accepted = connection?.requestCursorUpdates(
-                    InputConnection.CURSOR_UPDATE_IMMEDIATE, InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS,
-                )
-                if (accepted == true) return@execute
-                null
-            } catch (error: RuntimeException) {
-                error
-            }
-            synchronized(sessionLock) { if (pendingBounds?.result === result) pendingBounds = null }
-            if (failure == null) result.complete(null) else result.completeExceptionally(failure)
-        }
-        return result
-    }
-
-    /**
-     * Pathway 4A：直接向当前 InputConnection 请求一次立即 `CursorAnchorInfo` 回调，
-     * 不以无障碍前置焦点闸门为前提。API 33+ 优先 2 参过滤请求，被拒时自动退回 API 21 1 参请求；
-     * 遇到 `TYPE_NULL`、密码契约、会话世代变化或并发未决请求时严格 fail-closed。
-     */
     internal fun requestCursorAnchor(
         expected: ImeSessionIdentity,
         executor: Executor,
@@ -397,327 +279,125 @@ object ImeBridge {
         rawExtractor: (CursorAnchorInfo) -> RawCursorAnchorData? = ::extractRawCursorAnchor,
     ): CompletableFuture<CursorAnchorProbeResult> {
         val result = CompletableFuture<CursorAnchorProbeResult>()
-        // 调用方超时取消或任意终态结束时释放槽位，避免无回调的远端编辑器把 IME 桥永久锁死在 BUSY。
-        result.whenComplete { _, _ ->
-            synchronized(sessionLock) {
-                if (pendingCursorAnchor?.result === result) pendingCursorAnchor = null
-            }
-        }
+        result.whenComplete { _, _ -> synchronized(sessionLock) { if (pendingCursorAnchor?.result === result) pendingCursorAnchor = null } }
         executor.execute {
             var pending: PendingCursorAnchor? = null
             try {
                 val useFiltered = !preferLegacyOnly && sdkInt >= 33
-                val targetConnection = synchronized(sessionLock) {
+                val target = synchronized(sessionLock) {
                     if (result.isDone) return@execute
-                    if (session() != expected) {
-                        result.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED)
-                        return@execute
+                    val reject = when {
+                        session() != expected -> CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED
+                        editorContract == null -> CursorAnchorProbeResult.Rejected.NO_INPUT_TARGET
+                        isPasswordInputType(editorContract!!.inputType) -> CursorAnchorProbeResult.Rejected.SENSITIVE_FIELD
+                        editorContract!!.inputType == InputType.TYPE_NULL -> CursorAnchorProbeResult.Rejected.INPUT_TYPE_NULL
+                        ic() == null -> CursorAnchorProbeResult.Rejected.NO_INPUT_TARGET
+                        pendingCursorAnchor != null -> CursorAnchorProbeResult.Rejected.BUSY
+                        else -> null
                     }
-                    val contract = editorContract
-                    if (contract == null) {
-                        result.complete(CursorAnchorProbeResult.Rejected.NO_INPUT_TARGET)
-                        return@execute
-                    }
-                    if (isPasswordInputType(contract.inputType)) {
-                        result.complete(CursorAnchorProbeResult.Rejected.SENSITIVE_FIELD)
-                        return@execute
-                    }
-                    if (contract.inputType == InputType.TYPE_NULL) {
-                        result.complete(CursorAnchorProbeResult.Rejected.INPUT_TYPE_NULL)
-                        return@execute
-                    }
-                    val current = ic()
-                    if (current == null) {
-                        result.complete(CursorAnchorProbeResult.Rejected.NO_INPUT_TARGET)
-                        return@execute
-                    }
-                    if (pendingBounds != null || pendingCursorAnchor != null) {
-                        result.complete(CursorAnchorProbeResult.Rejected.BUSY)
-                        return@execute
-                    }
-                    val created = PendingCursorAnchor(
-                        session = expected,
-                        connection = current,
-                        result = result,
-                        requestMode = if (useFiltered) CursorUpdateRequestMode.FILTERED_2ARG
-                        else CursorUpdateRequestMode.LEGACY_1ARG,
-                        filteredAccepted = if (useFiltered) true else null,
-                        legacyAccepted = if (useFiltered) null else true,
-                        rawExtractor = rawExtractor,
-                    )
-                    pending = created
-                    pendingCursorAnchor = created
-                    current
+                    if (reject != null) { result.complete(reject); return@execute }
+                    val cur = ic()!!
+                    PendingCursorAnchor(
+                        expected, cur, result,
+                        if (useFiltered) CursorUpdateRequestMode.FILTERED_2ARG else CursorUpdateRequestMode.LEGACY_1ARG,
+                        if (useFiltered) true else null, if (useFiltered) null else true, rawExtractor,
+                    ).also { pending = it; pendingCursorAnchor = it }
+                    cur
                 }
-
                 if (useFiltered) {
-                    val filteredAccepted = callFilteredCursorUpdates(targetConnection, includeVisibleLines = sdkInt >= 34)
-                    if (filteredAccepted) return@execute
-
+                    if (callFilteredCursorUpdates(target, sdkInt >= 34)) return@execute
                     val canFallback = synchronized(sessionLock) {
-                        val activePending = pending ?: return@synchronized false
-                        if (result.isDone || pendingCursorAnchor !== activePending) return@synchronized false
-                        if (session() != expected || ic() !== targetConnection) {
-                            pendingCursorAnchor = null
-                            result.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED)
-                            return@synchronized false
+                        val p = pending ?: return@synchronized false
+                        if (result.isDone || pendingCursorAnchor !== p) return@synchronized false
+                        if (session() != expected || ic() !== target) {
+                            pendingCursorAnchor = null; result.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED); return@synchronized false
                         }
-                        activePending.filteredAccepted = false
-                        activePending.requestMode = CursorUpdateRequestMode.LEGACY_1ARG
-                        activePending.legacyAccepted = true
-                        true
+                        p.filteredAccepted = false; p.requestMode = CursorUpdateRequestMode.LEGACY_1ARG; p.legacyAccepted = true; true
                     }
                     if (!canFallback) return@execute
-
-                    val legacyAccepted = targetConnection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE)
-                    if (legacyAccepted) return@execute
-                    synchronized(sessionLock) {
-                        if (pendingCursorAnchor === pending) pendingCursorAnchor = null
-                    }
-                    result.complete(CursorAnchorProbeResult.Declined(filteredAccepted = false, legacyAccepted = false))
-                } else {
-                    val legacyAccepted = targetConnection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE)
-                    if (legacyAccepted) return@execute
-                    synchronized(sessionLock) {
-                        if (pendingCursorAnchor === pending) pendingCursorAnchor = null
-                    }
-                    result.complete(CursorAnchorProbeResult.Declined(filteredAccepted = null, legacyAccepted = false))
                 }
-            } catch (error: RuntimeException) {
-                synchronized(sessionLock) {
-                    if (pending != null && pendingCursorAnchor === pending) pendingCursorAnchor = null
-                }
-                result.completeExceptionally(error)
+                if (target.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE)) return@execute
+                synchronized(sessionLock) { if (pendingCursorAnchor === pending) pendingCursorAnchor = null }
+                result.complete(CursorAnchorProbeResult.Declined(if (useFiltered) false else null, legacyAccepted = false))
+            } catch (e: RuntimeException) {
+                synchronized(sessionLock) { if (pending != null && pendingCursorAnchor === pending) pendingCursorAnchor = null }
+                result.completeExceptionally(e)
             }
         }
         return result
     }
 
-    /** 仅在调用方确认 `sdkInt >= 33`（运行时为 `Build.VERSION.SDK_INT >= 33`）时调用；单独抽离以便纯 JVM 单测覆盖。 */
-    @android.annotation.SuppressLint("NewApi", "InlinedApi")
-    private fun callFilteredCursorUpdates(connection: InputConnection, includeVisibleLines: Boolean): Boolean {
-        val filter = InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS or
-            InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER or
-            (if (includeVisibleLines) InputConnection.CURSOR_UPDATE_FILTER_VISIBLE_LINE_BOUNDS else 0)
-        return connection.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE, filter)
+    @SuppressLint("NewApi", "InlinedApi")
+    private fun callFilteredCursorUpdates(c: InputConnection, includeVisibleLines: Boolean): Boolean = c.requestCursorUpdates(
+        InputConnection.CURSOR_UPDATE_IMMEDIATE,
+        InputConnection.CURSOR_UPDATE_FILTER_EDITOR_BOUNDS or InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER or
+            if (includeVisibleLines) InputConnection.CURSOR_UPDATE_FILTER_VISIBLE_LINE_BOUNDS else 0,
+    )
+
+    internal fun observeCursorAnchorInfo(connection: InputConnection?, info: CursorAnchorInfo?) = synchronized(sessionLock) {
+        val t = pendingCursorAnchor ?: return@synchronized
+        pendingCursorAnchor = null
+        completeCursorAnchorLocked(t, connection) { info?.let(t.rawExtractor) }
     }
 
-    /** 统一分派 `InputMethodService.onUpdateCursorAnchorInfo` 回调。未决请求至多一个，未请求的回调直接丢弃。 */
-    internal fun observeCursorAnchorInfo(connection: InputConnection?, info: CursorAnchorInfo?) {
-        synchronized(sessionLock) {
-            if (pendingBounds != null) {
-                if (Build.VERSION.SDK_INT >= 34) observeEditorBoundsLocked(connection, info)
-                else discardPendingBounds()
-                return
-            }
-            val target = pendingCursorAnchor ?: return
-            pendingCursorAnchor = null
-            completeCursorAnchorLocked(target, connection) { info?.let(target.rawExtractor) }
-        }
+    internal fun observeCursorAnchorRaw(connection: InputConnection?, raw: RawCursorAnchorData?) = synchronized(sessionLock) {
+        val t = pendingCursorAnchor ?: return@synchronized
+        pendingCursorAnchor = null
+        completeCursorAnchorLocked(t, connection) { raw }
     }
 
-    /** 供纯 JVM 单测注入原始局部几何（绕开 Android Parcelable stub），走完全相同的会话/世代/契约/变换校验。 */
-    internal fun observeCursorAnchorRaw(connection: InputConnection?, raw: RawCursorAnchorData?) {
-        synchronized(sessionLock) {
-            val target = pendingCursorAnchor ?: return
-            pendingCursorAnchor = null
-            completeCursorAnchorLocked(target, connection) { raw }
-        }
-    }
-
-    private fun completeCursorAnchorLocked(
-        target: PendingCursorAnchor,
-        connection: InputConnection?,
-        readRaw: () -> RawCursorAnchorData?,
-    ) {
-        if (target.result.isDone) return
-        if (target.connection !== connection || ic() !== connection || session() != target.session) {
-            target.result.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED)
-            return
-        }
+    private fun completeCursorAnchorLocked(t: PendingCursorAnchor, connection: InputConnection?, readRaw: () -> RawCursorAnchorData?) {
+        if (t.result.isDone) return
         val contract = editorContract
-        if (contract == null || contract.inputType == InputType.TYPE_NULL) {
-            target.result.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED)
-            return
+        if (t.connection !== connection || ic() !== connection || session() != t.session || contract == null || contract.inputType == InputType.TYPE_NULL) {
+            t.result.complete(CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED); return
         }
-        if (isPasswordInputType(contract.inputType)) {
-            target.result.complete(CursorAnchorProbeResult.Rejected.SENSITIVE_FIELD)
-            return
-        }
-        val geometry = try {
-            readRaw()?.let { transformCursorAnchor(it, contract.fieldId, target.requestMode) }
-        } catch (_: RuntimeException) {
-            null
-        }
-        target.result.complete(
-            CursorAnchorProbeResult.Received(
-                geometry = geometry,
-                requestMode = target.requestMode,
-                filteredAccepted = target.filteredAccepted,
-                legacyAccepted = target.legacyAccepted,
-            ),
-        )
+        if (isPasswordInputType(contract.inputType)) { t.result.complete(CursorAnchorProbeResult.Rejected.SENSITIVE_FIELD); return }
+        val geom = try { readRaw()?.let { transformCursorAnchor(it, contract.fieldId, t.requestMode) } } catch (_: RuntimeException) { null }
+        t.result.complete(CursorAnchorProbeResult.Received(geom, t.requestMode, t.filteredAccepted, t.legacyAccepted))
     }
 
-    /** 系统首次送达的事件没有请求编号，调用方仍需独立核对当前焦点的身份和四边。 */
-    @RequiresApi(34)
-    internal fun observeEditorBounds(connection: InputConnection?, info: CursorAnchorInfo?) {
-        synchronized(sessionLock) {
-            observeEditorBoundsLocked(connection, info)
-        }
-    }
-
-    @RequiresApi(34)
-    private fun observeEditorBoundsLocked(connection: InputConnection?, info: CursorAnchorInfo?) {
-        val target = pendingBounds ?: return
-        pendingBounds = null
-        val sample = try {
-            if (!target.result.isDone && target.connection === connection &&
-                ic() === connection && session() == target.session) {
-                info?.screenEditorBounds()?.let { EditorBoundsSample(editorContract?.fieldId ?: 0, it) }
-            } else null
-        } catch (_: RuntimeException) {
-            null
-        }
-        target.result.complete(sample)
-    }
-
-    /** 在 IME 主线程发起一次只读几何查询。重启、换框和迟到的回调都不能沿用旧连接。 */
-    internal fun requestEditorOrigin(expected: ImeSessionIdentity, executor: Executor): CompletableFuture<EditorOriginResult> {
-        val result = CompletableFuture<EditorOriginResult>()
-        executor.execute {
-            try {
-                val target = synchronized(sessionLock) {
-                    if (session() != expected) {
-                        result.complete(EditorOriginResult.Unavailable.CONTEXT_CHANGED)
-                        return@execute
-                    }
-                    val type = editorContract?.inputType ?: android.text.InputType.TYPE_NULL
-                    if (type == android.text.InputType.TYPE_NULL) null else ic()
-                }
-                if (target == null) {
-                    result.complete(EditorOriginResult.Unavailable.NO_INPUT_TARGET)
-                    return@execute
-                }
-                fun stillCurrent() = synchronized(sessionLock) {
-                    !result.isDone && session() == expected && ic() === target
-                }
-                EditorOriginProbe.request(target, executor, ::stillCurrent) { point ->
-                    result.complete(when {
-                        !stillCurrent() -> EditorOriginResult.Unavailable.CONTEXT_CHANGED
-                        point == null -> EditorOriginResult.Unavailable.NO_VERIFIED_GEOMETRY
-                        else -> EditorOriginResult.Available(point)
-                    })
-                }
-            } catch (error: RuntimeException) {
-                result.completeExceptionally(error)
-            }
-        }
-        return result
-    }
-
-    /** 只暴露连接是否仍可用，不暴露 InputConnection 给宏状态机执行任意编辑动作。 */
     fun hasInputConnection(): Boolean = ic() != null
 
-    /** 只比较同一编辑会话的完整内容，不把编辑器里的其他文字传给调用方。 */
     internal fun matchesCommittedText(session: ImeSessionIdentity, expected: String): Boolean = synchronized(sessionLock) {
         if (!active || focusedInputId != session.id || sessionPackage != session.packageName) return false
-        val connection = ic() ?: return false
-        val request = ExtractedTextRequest().apply { hintMaxChars = expected.length + 1 }
-        val field = connection.getExtractedText(request, 0) ?: return false
+        val c = ic() ?: return false
+        val field = c.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = expected.length + 1 }, 0) ?: return false
         field.startOffset == 0 && field.partialStartOffset == -1 && field.partialEndOffset == -1 &&
             field.selectionStart == expected.length && field.selectionEnd == expected.length &&
-            field.text?.toString() == expected && connection.getTextAfterCursor(1, 0)?.isEmpty() == true
+            field.text?.toString() == expected && c.getTextAfterCursor(1, 0)?.isEmpty() == true
     }
 
-    /** mode=append 追加；mode=replace 全选后覆盖。返回是否注入成功（不含内容验证——由调用方读回）。 */
-    fun commit(text: String, mode: String): Boolean {
-        synchronized(sessionLock) {
-            val c = ic() ?: return false
-            c.beginBatchEdit()
-            try {
-                if (mode == "replace") {
-                    c.performContextMenuAction(android.R.id.selectAll)
-                }
-                return c.commitText(text, 1)
-            } finally {
-                c.endBatchEdit()
-            }
-        }
+    fun commit(text: String, mode: String): Boolean = synchronized(sessionLock) {
+        val c = ic() ?: return false
+        c.beginBatchEdit()
+        try {
+            if (mode == "replace") c.performContextMenuAction(android.R.id.selectAll)
+            c.commitText(text, 1)
+        } finally { c.endBatchEdit() }
     }
 
-    /** 仅供固定文本宏：会话身份与快速页面 proof 在同一把锁内最终确认后才提交。 */
-    internal fun commitIfCurrentSession(
-        expectedFocusedId: String,
-        text: String,
-        fastPrecondition: () -> Boolean,
-    ): Boolean = synchronized(sessionLock) {
+    internal fun commitIfCurrentSession(expectedFocusedId: String, text: String, fastPrecondition: () -> Boolean): Boolean = synchronized(sessionLock) {
         if (!active || focusedInputId != expectedFocusedId || !fastPrecondition()) return false
         val c = connection?.invoke() ?: return false
         c.beginBatchEdit()
-        try {
-            c.performContextMenuAction(android.R.id.selectAll)
-            c.commitText(text, 1)
-        } finally {
-            c.endBatchEdit()
-        }
+        try { c.performContextMenuAction(android.R.id.selectAll); c.commitText(text, 1) } finally { c.endBatchEdit() }
     }
 
-    /**
-     * 送出一次"回车"。**按输入框自己声明的契约选通道，且只送一次**。
-     *
-     * 不再"先 performEditorAction 失败再退回按键"：`performEditorAction` 只要连接活着就
-     * 返回 true（2026-07-26 真机实锤，微信不理会该动作时照样 true），那条链等于永远走
-     * 第一条、兜底成死代码；而在发送这种危险动作上"换条通道再来一次"的代价是重复发送。
-     *
-     * 选择依据（本机实测微信聊天框：`imeOptions=0x4`(SEND)、单行、未禁用回车动作）：
-     * - 单行输入框：直接送物理回车键事件。单行 `TextView` 会自己把回车转成它声明的
-     *   editor action，这与真实键盘上按 Enter 的路径完全一致，比我们代劳更可靠。
-     * - 多行输入框：回车在框里是换行而不是提交，只能显式调 editor action。
-     *
-     * 返回值只表示"这次投递被受理"，**不代表 App 真的发送了**——是否发出由调用方后验。
-     */
-    /**
-     * 上一次 `enter()` 实际走的通道。危险动作失败时必须能说出"我按哪条路送的"，
-     * 否则只能靠猜——2026-07-31 两轮真机都卡在发送，而返回里没有这个信息，
-     * 第二轮结束时依然分不清是走了 editor_action 还是退回了 key_event。
-     */
-    @Volatile
-    var lastEnterChannel: String? = null
-        private set
-
-    fun enter(): Boolean {
-        synchronized(sessionLock) {
-            val c = ic() ?: run { lastEnterChannel = "no_input_connection"; return false }
-            val contract = editorContract
-            // 契约缺失时只能退到裸按键；有契约就按它的宣告走（见 ImeEditorContract.enterStrategy）。
-            if (contract != null && contract.enterStrategy == EnterStrategy.EDITOR_ACTION) {
-                lastEnterChannel = "editor_action:${contract.actionName()}"
-                return c.performEditorAction(contract.actionCode)
-            }
-            lastEnterChannel = if (contract == null) "key_event:no_contract" else "key_event"
-            // 规范的**软键盘**按键事件：deviceId 用 VIRTUAL_KEYBOARD，并置 FLAG_SOFT_KEYBOARD |
-            // FLAG_KEEP_TOUCH_MODE。旧实现用 5 参构造，deviceId=0、flags=0、source 未知——
-            // 那不是软键盘该有的形态，接收方按 flags 或来源过滤时会当噪声丢掉。
-            // 这是 AOSP 输入法（LatinIME.sendDownUpKeyEvent）的标准写法。
-            val now = SystemClock.uptimeMillis()
-            fun enterKey(action: Int) = KeyEvent(
-                now, now, action, KeyEvent.KEYCODE_ENTER, 0, 0,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
-            )
-            return c.sendKeyEvent(enterKey(KeyEvent.ACTION_DOWN)) &&
-                c.sendKeyEvent(enterKey(KeyEvent.ACTION_UP))
+    fun enter(): Boolean = synchronized(sessionLock) {
+        val c = ic() ?: run { lastEnterChannel = "no_input_connection"; return false }
+        val contract = editorContract
+        if (contract != null && contract.enterStrategy == EnterStrategy.EDITOR_ACTION) {
+            lastEnterChannel = "editor_action:${contract.actionName()}"
+            return c.performEditorAction(contract.actionCode)
         }
+        lastEnterChannel = if (contract == null) "key_event:no_contract" else "key_event"
+        val now = SystemClock.uptimeMillis()
+        fun ev(a: Int) = KeyEvent(now, now, a, KeyEvent.KEYCODE_ENTER, 0, 0, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE)
+        c.sendKeyEvent(ev(KeyEvent.ACTION_DOWN)) && c.sendKeyEvent(ev(KeyEvent.ACTION_UP))
     }
 
-    /** 当前输入框契约的一行摘要；无会话时为 null。供危险动作的失败信封带诊断位。 */
     fun editorContractSummary(): String? = editorContract?.describe()
 
-    fun deleteBack(count: Int): Boolean {
-        synchronized(sessionLock) {
-            val c = ic() ?: return false
-            return c.deleteSurroundingText(count, 0)
-        }
-    }
+    fun deleteBack(count: Int): Boolean = synchronized(sessionLock) { ic()?.deleteSurroundingText(count, 0) ?: false }
 }
