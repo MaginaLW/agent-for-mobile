@@ -104,12 +104,13 @@ class SkillPackTest {
             "com.google.android.googlequicksearchbox", "com.google.android.apps.maps",
             "com.ss.android.ugc.trill", "com.quark.browser", "com.dragon.read",
             "com.vivo.translator", "com.phoenix.read", "com.vivo.vhome",
+            "com.autonavi.minimap", "com.chaozh.iReader",
         )
         val unverifiedTabletPkgs = setOf(
-            "com.autonavi.minimap", "com.netease.cloudmusic", "com.chaozh.iReader",
+            "com.netease.cloudmusic",
         )
-        assertEquals(18, verifiedTabletPkgs.size)
-        assertEquals(3, unverifiedTabletPkgs.size)
+        assertEquals(20, verifiedTabletPkgs.size)
+        assertEquals(1, unverifiedTabletPkgs.size)
         val newTabletPkgs = verifiedTabletPkgs + unverifiedTabletPkgs
         assertEquals(21, newTabletPkgs.size)
         val expectedGuides = setOf(
@@ -195,6 +196,11 @@ class SkillPackTest {
         assertEquals("com.vivo.vhome", vhome.getString("package"))
         assertEquals("2026-12-06", vhome.getJSONObject("app_guide").getString("verified"))
         assertEquals("verified", vhome.getJSONObject("app_guide").getString("status"))
+        val amap = pack.lookupForBrain("高德地图")
+        assertTrue(amap.getBoolean("matched") && !amap.getBoolean("blocked"))
+        assertEquals("com.autonavi.minimap", amap.getString("package"))
+        assertEquals("2026-12-06", amap.getJSONObject("app_guide").getString("verified"))
+        assertEquals("verified", amap.getJSONObject("app_guide").getString("status"))
         val alipay = pack.lookupForBrain("支付宝")
         assertTrue(alipay.getBoolean("matched") && alipay.getBoolean("blocked") && alipay.getString("package") == "com.eg.android.AlipayGphone")
         val unknown = pack.lookupForBrain("不存在的应用")

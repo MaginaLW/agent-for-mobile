@@ -359,3 +359,6 @@ time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,d
 2026-12-06T22:37:56,wave4-ireader,1,codex,,1,48872,215,15744,0,,21,fail,01a24bc9-ffed-7373-9208-c1b5fb747333,20261206-223732-wave4-ireader-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
 2026-12-06T22:38:32,wave4-hongguo,1,codex,,1,51600,200,39296,0,,23,success,01a24bca-81b5-7b63-9bc2-d171c4607336,20261206-223805-wave4-hongguo-gateway-codex-leg1.jsonl,executor=gateway,
 2026-12-06T22:39:13,wave4-vhome,1,codex,,1,69722,561,50560,0,,28,success,01a24bcb-0e72-7cf2-a1c2-f958bf78c63b,20261206-223841-wave4-vhome-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T23:05:31,wave5-amap,1,codex,,1,60270,198,39296,0,,23,success,01a24be3-374f-72c0-9b63-25f62287920f,20261206-230504-wave5-amap-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T23:06:12,wave5-netease,1,codex,,1,47581,182,31232,0,,20,fail,01a24be3-dfd4-7542-adca-abf1713d2ca6,20261206-230548-wave5-netease-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T23:06:53,wave5-ireader,1,codex,,1,51059,207,31232,0,,24,success,01a24be4-74c3-70a3-adbe-f4dfaa395f3a,20261206-230626-wave5-ireader-gateway-codex-leg1.jsonl,executor=gateway,

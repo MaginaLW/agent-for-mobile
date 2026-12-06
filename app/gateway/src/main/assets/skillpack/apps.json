@@ -333,7 +333,7 @@
     },
     "com.chaozh.iReader": {
       "app": "电子书",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
       "pre_guards": [
@@ -399,7 +399,7 @@
     },
     "com.autonavi.minimap": {
       "app": "高德地图",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录"],
       "pre_guards": [

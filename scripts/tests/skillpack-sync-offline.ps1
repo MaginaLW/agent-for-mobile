@@ -184,13 +184,14 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'com.github.android','com.twitter.android','com.midea.ai.appliances',
         'com.google.android.googlequicksearchbox','com.google.android.apps.maps',
         'com.ss.android.ugc.trill','com.quark.browser','com.dragon.read',
-        'com.vivo.translator','com.phoenix.read','com.vivo.vhome'
+        'com.vivo.translator','com.phoenix.read','com.vivo.vhome',
+        'com.autonavi.minimap','com.chaozh.iReader'
     )
     $unverifiedTabletPkgs = @(
-        'com.autonavi.minimap','com.netease.cloudmusic','com.chaozh.iReader'
+        'com.netease.cloudmusic'
     )
-    Assert-True ($verifiedTabletPkgs.Count -eq 18) "已转正平板 App 应为 18 项，实际 $($verifiedTabletPkgs.Count)"
-    Assert-True ($unverifiedTabletPkgs.Count -eq 3) "未转正平板 App 应为 3 项，实际 $($unverifiedTabletPkgs.Count)"
+    Assert-True ($verifiedTabletPkgs.Count -eq 20) "已转正平板 App 应为 20 项，实际 $($verifiedTabletPkgs.Count)"
+    Assert-True ($unverifiedTabletPkgs.Count -eq 1) "未转正平板 App 应为 1 项，实际 $($unverifiedTabletPkgs.Count)"
     Assert-True (@($verifiedTabletPkgs + $unverifiedTabletPkgs | Sort-Object -Unique).Count -eq 21) "平板扩容 App 去重总数应为 21"
     foreach ($pkg in $verifiedTabletPkgs) {
         $guideProp = $appsJson.app_guides.PSObject.Properties[$pkg]
