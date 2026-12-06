@@ -1,8 +1,6 @@
 package dev.magina.gateway.tools
 
 import android.content.ComponentName
-import android.content.pm.PackageManager
-import android.content.res.Resources
 import android.graphics.Rect
 import android.os.Build
 import android.os.Looper
@@ -12,6 +10,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import dev.magina.gateway.Gateway
 import dev.magina.gateway.a11y.AppWindowSlice
 import dev.magina.gateway.a11y.GatewayA11yService
+import dev.magina.gateway.a11y.IntRect
 import dev.magina.gateway.a11y.WindowTopology
 import dev.magina.gateway.a11y.assignWindowPanes
 import dev.magina.gateway.a11y.classifyWindowTopology
@@ -19,7 +18,6 @@ import dev.magina.gateway.core.FocusIdentity
 import dev.magina.gateway.core.ensureTargetPackageAllowed
 import dev.magina.gateway.ime.CursorAnchorProbeResult
 import dev.magina.gateway.ime.CursorUpdateRequestMode
-import dev.magina.gateway.ime.FloatPoint
 import dev.magina.gateway.ime.FloatRect
 import dev.magina.gateway.ime.GatewayIme
 import dev.magina.gateway.ime.ImeBridge
@@ -39,14 +37,14 @@ internal data class VisibleAppWindow(
     val packageName: String?,
     val isActive: Boolean,
     val isFocused: Boolean,
-    val bounds: IntBounds,
+    val bounds: IntRect,
 )
 
 internal sealed interface WindowAttributionOutcome {
     data class Attributed(
         val windowId: Int,
         val pane: String,
-        val windowBounds: IntBounds,
+        val windowBounds: IntRect,
         val geometrySource: String,
         val samePackageWindowCount: Int,
         val totalAppWindowCount: Int,
@@ -63,11 +61,7 @@ internal sealed interface WindowAttributionOutcome {
 
 private sealed interface PrimitiveAttribution {
     data class Matched(val window: VisibleAppWindow) : PrimitiveAttribution
-    data class Failed(
-        val reason: String,
-        val containingWindowIds: List<Int>,
-        val overlappingWindowIds: List<Int>,
-    ) : PrimitiveAttribution
+    data class Failed(val reason: String, val containingIds: List<Int>, val overlappingIds: List<Int>) : PrimitiveAttribution
 }
 
 internal fun attributeCursorAnchorToDisjointWindow(
@@ -79,221 +73,86 @@ internal fun attributeCursorAnchorToDisjointWindow(
     val samePkg = positive.filter { it.packageName == targetPkg }
     val totalCount = positive.size
     val samePkgCount = samePkg.size
-    if (samePkg.isEmpty()) {
-        return WindowAttributionOutcome.Rejected(
-            reason = "no_target_window",
-            containingWindowIds = emptyList(),
-            overlappingWindowIds = emptyList(),
-            samePackageWindowCount = 0,
-            totalAppWindowCount = totalCount,
+    fun reject(reason: String, containing: List<Int> = emptyList(), overlapping: List<Int> = emptyList()) =
+        WindowAttributionOutcome.Rejected(reason, containing, overlapping, samePkgCount, totalCount)
+
+    if (samePkg.isEmpty()) return reject("no_target_window")
+    val foreign = positive.filter { it.packageName != targetPkg }
+    if (foreign.isNotEmpty()) return reject("cross_app_or_unknown_window", overlapping = foreign.map { it.id })
+
+    fun attributePrimitive(
+        inside: (VisibleAppWindow) -> Boolean,
+        overlaps: (VisibleAppWindow) -> Boolean,
+    ): PrimitiveAttribution {
+        val containing = samePkg.filter(inside)
+        if (containing.isEmpty()) {
+            val ov = positive.filter(overlaps)
+            return PrimitiveAttribution.Failed(if (ov.size >= 2) "ambiguous_window_overlap" else "outside_windows", emptyList(), ov.map { it.id })
+        }
+        if (containing.size >= 2) {
+            return PrimitiveAttribution.Failed("ambiguous_window_overlap", containing.map { it.id }, positive.filter(overlaps).map { it.id })
+        }
+        val winner = containing.single()
+        val others = positive.filter { it.id != winner.id && overlaps(it) }
+        return if (others.isNotEmpty()) {
+            PrimitiveAttribution.Failed("ambiguous_window_overlap", listOf(winner.id), (listOf(winner.id) + others.map { it.id }).distinct())
+        } else PrimitiveAttribution.Matched(winner)
+    }
+
+    // 矩形用开区间相交（允许零间隙平行视界），线段/点用闭区间相交（接缝线上光标一律判歧义）。
+    fun attributeRect(r: FloatRect) = attributePrimitive(
+        inside = { w -> r.left >= w.bounds.left && r.top >= w.bounds.top && r.right <= w.bounds.right && r.bottom <= w.bounds.bottom },
+        overlaps = { w -> r.left < w.bounds.right && w.bounds.left < r.right && r.top < w.bounds.bottom && w.bounds.top < r.bottom },
+    )
+
+    fun attributeSegment(m: ScreenInsertionMarker): PrimitiveAttribution {
+        val s = m.segmentBounds()
+        val midX = (s.left + s.right) / 2f
+        val midY = (s.top + s.bottom) / 2f
+        return attributePrimitive(
+            inside = { w ->
+                s.left >= w.bounds.left && s.right <= w.bounds.right && s.top >= w.bounds.top && s.bottom <= w.bounds.bottom &&
+                    midX < w.bounds.right && midY < w.bounds.bottom
+            },
+            overlaps = { w -> s.right >= w.bounds.left && s.left <= w.bounds.right && s.bottom >= w.bounds.top && s.top <= w.bounds.bottom },
         )
-    }
-    // 遵循仓库三档窗口拓扑策略（仅放行 single 与 same_app_multi）：只要屏幕上存在非目标包或未知包名的
-    // TYPE_APPLICATION 窗口（无论是否与几何点相交），一律 fail-closed 拒绝。
-    val foreignOrUnknown = positive.filter { it.packageName != targetPkg }
-    if (foreignOrUnknown.isNotEmpty()) {
-        return WindowAttributionOutcome.Rejected(
-            reason = "cross_app_or_unknown_window",
-            containingWindowIds = emptyList(),
-            overlappingWindowIds = foreignOrUnknown.map { it.id },
-            samePackageWindowCount = samePkgCount,
-            totalAppWindowCount = totalCount,
-        )
-    }
-
-    fun rectContainedIn(rect: FloatRect, window: VisibleAppWindow): Boolean =
-        rect.left >= window.bounds.left && rect.top >= window.bounds.top &&
-            rect.right <= window.bounds.right && rect.bottom <= window.bounds.bottom
-
-    /** 正面积矩形采用开区间内部相交：相邻零间隙平行视窗不误判重叠，但任何真实重叠立即拦截。 */
-    fun rectIntersects(rect: FloatRect, window: VisibleAppWindow): Boolean =
-        rect.left < window.bounds.right && window.bounds.left < rect.right &&
-            rect.top < window.bounds.bottom && window.bounds.top < rect.bottom
-
-    fun attributeRect(rect: FloatRect): PrimitiveAttribution {
-        val containing = samePkg.filter { rectContainedIn(rect, it) }
-        if (containing.isEmpty()) {
-            val overlapping = positive.filter { rectIntersects(rect, it) }
-            val reason = if (overlapping.size >= 2) "ambiguous_window_overlap" else "outside_windows"
-            return PrimitiveAttribution.Failed(reason, emptyList(), overlapping.map { it.id })
-        }
-        if (containing.size >= 2) {
-            val overlapping = positive.filter { rectIntersects(rect, it) }
-            return PrimitiveAttribution.Failed(
-                reason = "ambiguous_window_overlap",
-                containingWindowIds = containing.map { it.id },
-                overlappingWindowIds = overlapping.map { it.id },
-            )
-        }
-        val winner = containing.single()
-        val othersIntersecting = positive.filter { it.id != winner.id && rectIntersects(rect, it) }
-        if (othersIntersecting.isNotEmpty()) {
-            return PrimitiveAttribution.Failed(
-                reason = "ambiguous_window_overlap",
-                containingWindowIds = listOf(winner.id),
-                overlappingWindowIds = (listOf(winner.id) + othersIntersecting.map { it.id }).distinct(),
-            )
-        }
-        return PrimitiveAttribution.Matched(winner)
-    }
-
-    fun segmentInside(seg: FloatRect, window: VisibleAppWindow): Boolean {
-        val midX = (seg.left + seg.right) / 2f
-        val midY = (seg.top + seg.bottom) / 2f
-        return seg.left >= window.bounds.left && seg.right <= window.bounds.right &&
-            seg.top >= window.bounds.top && seg.bottom <= window.bounds.bottom &&
-            midX < window.bounds.right && midY < window.bounds.bottom
-    }
-
-    /** 线段/点对其它窗口采用闭区间相交，保证恰好落在双窗接缝线上的光标一律 fail-closed 判歧义。 */
-    fun segmentTouchesOrIntersects(seg: FloatRect, window: VisibleAppWindow): Boolean =
-        seg.right >= window.bounds.left && seg.left <= window.bounds.right &&
-            seg.bottom >= window.bounds.top && seg.top <= window.bounds.bottom
-
-    fun attributeSegment(marker: ScreenInsertionMarker): PrimitiveAttribution {
-        val seg = marker.segmentBounds()
-        val containing = samePkg.filter { segmentInside(seg, it) }
-        if (containing.isEmpty()) {
-            val overlapping = positive.filter { segmentTouchesOrIntersects(seg, it) }
-            val reason = if (overlapping.size >= 2) "ambiguous_window_overlap" else "outside_windows"
-            return PrimitiveAttribution.Failed(reason, emptyList(), overlapping.map { it.id })
-        }
-        if (containing.size >= 2) {
-            val overlapping = positive.filter { segmentTouchesOrIntersects(seg, it) }
-            return PrimitiveAttribution.Failed(
-                reason = "ambiguous_window_overlap",
-                containingWindowIds = containing.map { it.id },
-                overlappingWindowIds = overlapping.map { it.id },
-            )
-        }
-        val winner = containing.single()
-        val othersTouching = positive.filter { it.id != winner.id && segmentTouchesOrIntersects(seg, it) }
-        if (othersTouching.isNotEmpty()) {
-            return PrimitiveAttribution.Failed(
-                reason = "ambiguous_window_overlap",
-                containingWindowIds = listOf(winner.id),
-                overlappingWindowIds = (listOf(winner.id) + othersTouching.map { it.id }).distinct(),
-            )
-        }
-        return PrimitiveAttribution.Matched(winner)
-    }
-
-    fun attributePoint(pt: FloatPoint): PrimitiveAttribution {
-        val containing = samePkg.filter {
-            pt.x >= it.bounds.left && pt.x < it.bounds.right &&
-                pt.y >= it.bounds.top && pt.y < it.bounds.bottom
-        }
-        fun touches(w: VisibleAppWindow): Boolean =
-            pt.x >= w.bounds.left && pt.x <= w.bounds.right &&
-                pt.y >= w.bounds.top && pt.y <= w.bounds.bottom
-        if (containing.isEmpty()) {
-            val overlapping = positive.filter(::touches)
-            val reason = if (overlapping.size >= 2) "ambiguous_window_overlap" else "outside_windows"
-            return PrimitiveAttribution.Failed(reason, emptyList(), overlapping.map { it.id })
-        }
-        if (containing.size >= 2) {
-            val overlapping = positive.filter(::touches)
-            return PrimitiveAttribution.Failed(
-                reason = "ambiguous_window_overlap",
-                containingWindowIds = containing.map { it.id },
-                overlappingWindowIds = overlapping.map { it.id },
-            )
-        }
-        val winner = containing.single()
-        val othersTouching = positive.filter { it.id != winner.id && touches(it) }
-        if (othersTouching.isNotEmpty()) {
-            return PrimitiveAttribution.Failed(
-                reason = "ambiguous_window_overlap",
-                containingWindowIds = listOf(winner.id),
-                overlappingWindowIds = (listOf(winner.id) + othersTouching.map { it.id }).distinct(),
-            )
-        }
-        return PrimitiveAttribution.Matched(winner)
     }
 
     val checks = mutableListOf<Pair<String, PrimitiveAttribution>>()
     geometry.editorBounds?.let { checks += "editor_bounds" to attributeRect(it) }
     geometry.usableInsertionMarker?.let { checks += "insertion_marker" to attributeSegment(it) }
     if (geometry.visibleLineBounds.isNotEmpty()) {
-        val lineResults = geometry.visibleLineBounds.map(::attributeRect)
-        val firstFailure = lineResults.filterIsInstance<PrimitiveAttribution.Failed>().firstOrNull()
-        val lineAttr = if (firstFailure != null) {
-            firstFailure
-        } else {
-            val lineWinners = lineResults.filterIsInstance<PrimitiveAttribution.Matched>().map { it.window }.distinctBy { it.id }
-            if (lineWinners.size == 1) {
-                PrimitiveAttribution.Matched(lineWinners.single())
-            } else {
-                PrimitiveAttribution.Failed(
-                    reason = "geometry_conflict",
-                    containingWindowIds = lineWinners.map { it.id },
-                    overlappingWindowIds = lineWinners.map { it.id },
-                )
-            }
+        val res = geometry.visibleLineBounds.map(::attributeRect)
+        val fail = res.filterIsInstance<PrimitiveAttribution.Failed>().firstOrNull()
+        val lineAttr = fail ?: res.filterIsInstance<PrimitiveAttribution.Matched>().map { it.window }.distinctBy { it.id }.let { ws ->
+            if (ws.size == 1) PrimitiveAttribution.Matched(ws.single())
+            else PrimitiveAttribution.Failed("geometry_conflict", ws.map { it.id }, ws.map { it.id })
         }
         checks += "visible_lines" to lineAttr
     }
-
     if (checks.isEmpty()) {
-        if (geometry.insertionMarker != null && geometry.insertionMarker.visibility == "invisible") {
-            return WindowAttributionOutcome.Rejected(
-                reason = "marker_invisible",
-                containingWindowIds = emptyList(),
-                overlappingWindowIds = emptyList(),
-                samePackageWindowCount = samePkgCount,
-                totalAppWindowCount = totalCount,
-            )
-        }
-        if (geometry.matrixIsIdentity || (geometry.matrixOrigin.x == 0f && geometry.matrixOrigin.y == 0f)) {
-            return WindowAttributionOutcome.Rejected(
-                reason = "no_verified_geometry",
-                containingWindowIds = emptyList(),
-                overlappingWindowIds = emptyList(),
-                samePackageWindowCount = samePkgCount,
-                totalAppWindowCount = totalCount,
-            )
-        }
-        checks += "matrix_origin" to attributePoint(geometry.matrixOrigin)
+        if (geometry.insertionMarker?.visibility == "invisible") return reject("marker_invisible")
+        val pt = geometry.matrixOrigin
+        if (geometry.matrixIsIdentity || (pt.x == 0f && pt.y == 0f)) return reject("no_verified_geometry")
+        checks += "matrix_origin" to attributePrimitive(
+            inside = { w -> pt.x >= w.bounds.left && pt.x < w.bounds.right && pt.y >= w.bounds.top && pt.y < w.bounds.bottom },
+            overlaps = { w -> pt.x >= w.bounds.left && pt.x <= w.bounds.right && pt.y >= w.bounds.top && pt.y <= w.bounds.bottom },
+        )
     }
 
     val failures = checks.mapNotNull { it.second as? PrimitiveAttribution.Failed }
     if (failures.isNotEmpty()) {
-        val prioritized = failures.firstOrNull { it.reason == "ambiguous_window_overlap" }
-            ?: failures.firstOrNull { it.reason == "geometry_conflict" }
-            ?: failures.first()
-        return WindowAttributionOutcome.Rejected(
-            reason = prioritized.reason,
-            containingWindowIds = prioritized.containingWindowIds,
-            overlappingWindowIds = prioritized.overlappingWindowIds,
-            samePackageWindowCount = samePkgCount,
-            totalAppWindowCount = totalCount,
-        )
+        val p = failures.firstOrNull { it.reason == "ambiguous_window_overlap" }
+            ?: failures.firstOrNull { it.reason == "geometry_conflict" } ?: failures.first()
+        return reject(p.reason, p.containingIds, p.overlappingIds)
     }
+    val winners = checks.map { (it.second as PrimitiveAttribution.Matched).window }.distinctBy { it.id }
+    if (winners.size != 1) return reject("geometry_conflict", winners.map { it.id }, winners.map { it.id })
 
-    val matchedWindows = checks.map { (it.second as PrimitiveAttribution.Matched).window }.distinctBy { it.id }
-    if (matchedWindows.size != 1) {
-        return WindowAttributionOutcome.Rejected(
-            reason = "geometry_conflict",
-            containingWindowIds = matchedWindows.map { it.id },
-            overlappingWindowIds = matchedWindows.map { it.id },
-            samePackageWindowCount = samePkgCount,
-            totalAppWindowCount = totalCount,
-        )
-    }
-
-    val winner = matchedWindows.single()
-    val paneMap = assignWindowPanes(
-        samePkg.map {
-            AppWindowSlice(it.id, it.packageName, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom)
-        },
-    )
+    val winner = winners.single()
+    val paneMap = assignWindowPanes(samePkg.toAppWindowSlices())
     return WindowAttributionOutcome.Attributed(
-        windowId = winner.id,
-        pane = paneMap[winner.id] ?: "full",
-        windowBounds = winner.bounds,
-        geometrySource = checks.joinToString("+") { it.first },
-        samePackageWindowCount = samePkgCount,
-        totalAppWindowCount = totalCount,
+        winner.id, paneMap[winner.id] ?: "full", winner.bounds, checks.joinToString("+") { it.first }, samePkgCount, totalCount,
     )
 }
 
@@ -311,96 +170,99 @@ internal interface CursorAnchorEnvironment {
     fun checkNotMainThread()
     fun isGatewayImeSelected(): Boolean
     fun visibleAppWindows(): List<VisibleAppWindow>
-    fun resourceName(pkg: String, resId: Int): ResourceNameResult
     fun requestCursorAnchor(session: ImeSessionIdentity, preferLegacyOnly: Boolean = false): CursorAnchorRequest
-    fun inspectA11yNodes(pkg: String, contract: ImeEditorContract?): A11yNodeDiagnosticResult
     fun isFocusedNodeSensitive(): Boolean = false
 }
 
-internal data class CursorAnchorFocus(
-    val sessionId: String,
-    val windowId: Int,
-    val pane: String,
-    val editorBounds: Rect,
-)
+internal data class CursorAnchorFocus(val sessionId: String, val windowId: Int, val pane: String, val editorBounds: Rect)
+internal data class CursorAnchorFocusBounds(val sessionId: String, val windowId: Int, val pane: String, val editorBounds: IntRect)
 
-internal data class CursorAnchorFocusBounds(
-    val sessionId: String,
-    val windowId: Int,
-    val pane: String,
-    val editorBounds: IntBounds,
-)
+private fun List<VisibleAppWindow>.toAppWindowSlices(): List<AppWindowSlice> =
+    map { AppWindowSlice(it.id, it.packageName, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom) }
 
-private fun FloatRect.toJson(): JSONObject = JSONObject()
-    .put("left", left.toDouble())
-    .put("top", top.toDouble())
-    .put("right", right.toDouble())
-    .put("bottom", bottom.toDouble())
-
-private fun ScreenInsertionMarker.toJson(): JSONObject = JSONObject()
-    .put("top_x", top.x.toDouble())
-    .put("top_y", top.y.toDouble())
-    .put("baseline_x", baseline?.x?.toDouble() ?: JSONObject.NULL)
-    .put("baseline_y", baseline?.y?.toDouble() ?: JSONObject.NULL)
-    .put("bottom_x", bottom.x.toDouble())
-    .put("bottom_y", bottom.y.toDouble())
-    .put("flags", flags)
-    .put("visibility", visibility)
-
-private fun geometryToJson(geometry: ScreenCursorAnchorGeometry): JSONObject {
-    val lines = JSONArray()
-    for (line in geometry.visibleLineBounds) {
-        lines.put(line.toJson())
-    }
-    return JSONObject()
-        .put("request_mode", geometry.requestMode.wireName)
-        .put("matrix_origin", JSONObject().put("x", geometry.matrixOrigin.x.toDouble()).put("y", geometry.matrixOrigin.y.toDouble()))
-        .put("matrix_is_identity", geometry.matrixIsIdentity)
-        .put("editor_bounds", geometry.editorBounds?.toJson() ?: JSONObject.NULL)
-        .put("insertion_marker", geometry.insertionMarker?.toJson() ?: JSONObject.NULL)
-        .put("visible_line_bounds_count", geometry.visibleLineTotalCount)
-        .put("visible_line_bounds", lines)
-}
-
-private fun buildA11yCrossCheck(
-    geometry: ScreenCursorAnchorGeometry,
-    telemetry: NodeTelemetrySnapshot?,
-): JSONObject? {
-    telemetry ?: return null
-    var exactEditorBoundsMatches = 0
-    var markerInsideNodeMatches = 0
-    var inputTypeAndGeometryMatches = 0
-    val eb = geometry.editorBounds
-    val markerSeg = geometry.usableInsertionMarker?.segmentBounds()
-    for (row in telemetry.fieldMatches) {
-        val b = row.bounds ?: continue
-        if (row.boundsState != NodeBoundsState.IN_WINDOW) continue
-        val ebMatch = eb != null && b.matchesFloat(FloatBounds(eb.left, eb.top, eb.right, eb.bottom))
-        val markerInside = markerSeg != null &&
-            markerSeg.left >= b.left && markerSeg.right <= b.right &&
-            markerSeg.top >= b.top && markerSeg.bottom <= b.bottom
-        if (ebMatch) exactEditorBoundsMatches++
-        if (markerInside) markerInsideNodeMatches++
-        if (row.matchesContractInputType == true && (ebMatch || markerInside)) {
-            inputTypeAndGeometryMatches++
-        }
-    }
-    return JSONObject()
-        .put("exact_editor_bounds_matches", exactEditorBoundsMatches)
-        .put("marker_inside_node_matches", markerInsideNodeMatches)
-        .put("input_type_and_geometry_matches", inputTypeAndGeometryMatches)
-}
-
-private fun normalizeWindowsForStability(windows: List<VisibleAppWindow>): List<VisibleAppWindow> =
+private fun normalizeWindows(windows: List<VisibleAppWindow>): List<VisibleAppWindow> =
     windows.filter { !it.bounds.isEmpty }.sortedBy { it.id }
 
-/**
- * Pathway 4A + 4B 组合只读诊断入口：
- * - 不以无障碍前置焦点闸门为前提，直接调用 `InputConnection.requestCursorUpdates`；
- * - 严格按屏幕空间与同包/它包可见应用窗口做互不重叠归属；
- * - 同步附带脱敏契约与无短路无障碍节点遥测（密码/无障碍敏感一律 fail-closed 零泄露）；
- * - 绝不生成操作引用（ref）或输入身份。
- */
+private fun FloatRect.toJson(): JSONObject =
+    JSONObject().put("left", left.toDouble()).put("top", top.toDouble()).put("right", right.toDouble()).put("bottom", bottom.toDouble())
+
+private fun ScreenInsertionMarker.toJson(): JSONObject = JSONObject()
+    .put("top_x", top.x.toDouble()).put("top_y", top.y.toDouble())
+    .put("baseline_x", baseline?.x?.toDouble() ?: JSONObject.NULL)
+    .put("baseline_y", baseline?.y?.toDouble() ?: JSONObject.NULL)
+    .put("bottom_x", bottom.x.toDouble()).put("bottom_y", bottom.y.toDouble())
+    .put("flags", flags).put("visibility", visibility)
+
+private fun buildContractDiag(contract: ImeEditorContract?): JSONObject = JSONObject()
+    .put("contract_present", contract != null)
+    .put("input_type_is_null", contract?.let { it.inputType == InputType.TYPE_NULL } ?: JSONObject.NULL)
+    .put("input_type", contract?.inputType ?: JSONObject.NULL)
+    .put("ime_options", contract?.imeOptions ?: JSONObject.NULL)
+
+private sealed interface FetchOutcome {
+    data class Ok(val probe: CursorAnchorProbeResult, val windowsAfter: List<VisibleAppWindow>) : FetchOutcome
+    data class Stop(val reason: String) : FetchOutcome
+}
+
+/** 共用 2参过滤优先 + 1参有界兜底 + 前后会话/契约/敏感/窗口稳定性校验。 */
+private fun fetchCursorAnchorWithFallback(
+    env: CursorAnchorEnvironment,
+    session: ImeSessionIdentity,
+    pkg: String,
+    contractBefore: ImeEditorContract,
+    windowsBefore: List<VisibleAppWindow>,
+    timeoutMs: Long,
+    shouldFallback: (CursorAnchorProbeResult.Received) -> Boolean,
+    wrapFallback: (CursorAnchorProbeResult.Received) -> CursorAnchorProbeResult.Received?,
+): FetchOutcome {
+    fun exec(preferLegacyOnly: Boolean): CursorAnchorProbeResult {
+        val req = env.requestCursorAnchor(session, preferLegacyOnly)
+        return try {
+            req.await(timeoutMs)
+        } catch (e: TimeoutException) {
+            req.cancel(); throw e
+        } catch (e: InterruptedException) {
+            req.cancel(); Thread.currentThread().interrupt(); throw e
+        }
+    }
+
+    var probe = try {
+        exec(false)
+    } catch (_: TimeoutException) {
+        return FetchOutcome.Stop("timeout")
+    } catch (_: InterruptedException) {
+        return FetchOutcome.Stop("interrupted")
+    }
+
+    if (probe is CursorAnchorProbeResult.Received &&
+        probe.requestMode == CursorUpdateRequestMode.FILTERED_2ARG &&
+        shouldFallback(probe)
+    ) {
+        val mid = env.editorContract()
+        if (mid != null && isPasswordInputType(mid.inputType)) return FetchOutcome.Stop("sensitive_field")
+        if (env.isFocusedNodeSensitive()) return FetchOutcome.Stop("sensitive_field")
+        if (env.session() == session && env.foregroundPackage() == pkg && env.isGatewayImeSelected() && mid == contractBefore) {
+            val fb = try {
+                exec(true)
+            } catch (_: TimeoutException) {
+                null
+            } catch (_: InterruptedException) {
+                return FetchOutcome.Stop("interrupted")
+            }
+            if (fb is CursorAnchorProbeResult.Received) wrapFallback(fb)?.let { probe = it }
+        }
+    }
+
+    val contractAfter = env.editorContract()
+    if (contractAfter != null && isPasswordInputType(contractAfter.inputType)) return FetchOutcome.Stop("sensitive_field")
+    if (env.isFocusedNodeSensitive()) return FetchOutcome.Stop("sensitive_field")
+    val windowsAfter = normalizeWindows(env.visibleAppWindows())
+    if (env.session() != session || env.foregroundPackage() != pkg || !env.isGatewayImeSelected() ||
+        contractAfter != contractBefore || windowsBefore != windowsAfter
+    ) return FetchOutcome.Stop("context_changed")
+    return FetchOutcome.Ok(probe, windowsAfter)
+}
+
 internal fun readCursorAnchor(service: GatewayA11yService, state: JSONObject): JSONObject =
     readCursorAnchor(AndroidCursorAnchorEnvironment(service), state)
 
@@ -409,8 +271,7 @@ internal fun readCursorAnchor(
     state: JSONObject,
     timeoutMs: Long = 2_000L,
 ): JSONObject {
-    fun unavailable(reason: String) =
-        state.put("ime_cursor_anchor", JSONObject.NULL).put("ime_cursor_anchor_reason", reason)
+    fun unavailable(reason: String) = state.put("ime_cursor_anchor", JSONObject.NULL).put("ime_cursor_anchor_reason", reason)
 
     val session = env.session() ?: return unavailable("no_input_target")
     val pkg = env.foregroundPackage()
@@ -421,172 +282,62 @@ internal fun readCursorAnchor(
     return try {
         if (!env.isGatewayImeSelected()) return unavailable("no_input_target")
         val contractBefore = env.editorContract()
-        if (contractBefore == null) {
-            return unavailable("no_input_target")
-                .put("ime_editor_contract_diag", buildContractDiag(env::resourceName, pkg, null))
-        }
-        if (isPasswordInputType(contractBefore.inputType)) {
-            return unavailable("sensitive_field")
-        }
+            ?: return unavailable("no_input_target").put("ime_editor_contract_diag", buildContractDiag(null))
+        if (isPasswordInputType(contractBefore.inputType) || env.isFocusedNodeSensitive()) return unavailable("sensitive_field")
         if (contractBefore.inputType == InputType.TYPE_NULL) {
-            return unavailable("input_type_null")
-                .put("ime_editor_contract_diag", buildContractDiag(env::resourceName, pkg, contractBefore))
+            return unavailable("input_type_null").put("ime_editor_contract_diag", buildContractDiag(contractBefore))
         }
-
-        val windowsBefore = normalizeWindowsForStability(env.visibleAppWindows())
-
-        fun executeRequest(preferLegacyOnly: Boolean): CursorAnchorProbeResult {
-            val request = env.requestCursorAnchor(session, preferLegacyOnly)
-            return try {
-                request.await(timeoutMs)
-            } catch (e: TimeoutException) {
-                request.cancel()
-                throw e
-            } catch (e: InterruptedException) {
-                request.cancel()
-                Thread.currentThread().interrupt()
-                throw e
-            }
-        }
-
-        var probeResult = try {
-            executeRequest(preferLegacyOnly = false)
-        } catch (_: TimeoutException) {
-            return unavailable("timeout")
-                .put("ime_editor_contract_diag", buildContractDiag(env::resourceName, pkg, contractBefore))
-        } catch (_: InterruptedException) {
-            return unavailable("interrupted")
-        }
-
-        // 若 2 参过滤请求被受理却返回空几何/单位矩阵，且仍在同一会话世代内，允许一次 1 参有界兜底。
-        if (probeResult is CursorAnchorProbeResult.Received &&
-            probeResult.requestMode == CursorUpdateRequestMode.FILTERED_2ARG &&
-            (probeResult.geometry == null || (!probeResult.geometry.hasPrimaryGeometry && probeResult.geometry.matrixIsIdentity))
-        ) {
-            val midContract = env.editorContract()
-            if (midContract != null && isPasswordInputType(midContract.inputType)) {
-                return unavailable("sensitive_field")
-            }
-            if (env.session() == session && env.foregroundPackage() == pkg &&
-                env.isGatewayImeSelected() && midContract == contractBefore
-            ) {
-                val fallback = try {
-                    executeRequest(preferLegacyOnly = true)
-                } catch (_: TimeoutException) {
-                    null
-                } catch (_: InterruptedException) {
-                    return unavailable("interrupted")
-                }
-                if (fallback is CursorAnchorProbeResult.Received && fallback.geometry != null) {
-                    probeResult = fallback.copy(
-                        geometry = fallback.geometry.copy(
-                            requestMode = CursorUpdateRequestMode.LEGACY_1ARG_AFTER_EMPTY_FILTERED,
-                        ),
+        val windowsBefore = normalizeWindows(env.visibleAppWindows())
+        val fetched = fetchCursorAnchorWithFallback(
+            env, session, pkg, contractBefore, windowsBefore, timeoutMs,
+            shouldFallback = { it.geometry == null || (!it.geometry.hasPrimaryGeometry && it.geometry.matrixIsIdentity) },
+            wrapFallback = { fb ->
+                fb.geometry?.let { g ->
+                    fb.copy(
+                        geometry = g.copy(requestMode = CursorUpdateRequestMode.LEGACY_1ARG_AFTER_EMPTY_FILTERED),
                         requestMode = CursorUpdateRequestMode.LEGACY_1ARG_AFTER_EMPTY_FILTERED,
-                        filteredAccepted = true,
-                        legacyAccepted = true,
                     )
                 }
+            },
+        )
+        val ok = when (fetched) {
+            is FetchOutcome.Stop -> return unavailable(fetched.reason).apply {
+                if (fetched.reason == "timeout") put("ime_editor_contract_diag", buildContractDiag(contractBefore))
             }
+            is FetchOutcome.Ok -> fetched
         }
-
-        val contractAfter = env.editorContract()
-        if (contractAfter != null && isPasswordInputType(contractAfter.inputType)) {
-            return unavailable("sensitive_field")
-        }
-        val windowsAfter = normalizeWindowsForStability(env.visibleAppWindows())
-        if (env.session() != session || env.foregroundPackage() != pkg ||
-            !env.isGatewayImeSelected() || contractAfter != contractBefore ||
-            windowsBefore != windowsAfter
-        ) {
-            return unavailable("context_changed")
-        }
-
-        // 4B 同步无短路节点遥测：若无障碍侧发现密码/敏感节点，立即 fail-closed 且零几何泄露。
-        val a11yDiag = env.inspectA11yNodes(pkg, contractBefore)
-        if (a11yDiag is A11yNodeDiagnosticResult.SensitiveField) {
-            return unavailable("sensitive_field")
-        }
-        val nodeTelemetry = (a11yDiag as? A11yNodeDiagnosticResult.Ready)?.telemetry
-        val contractDiag = buildContractDiag(env::resourceName, pkg, contractBefore)
-
-        fun attachNonSensitiveTelemetry(target: JSONObject): JSONObject {
-            target.put("ime_editor_contract_diag", contractDiag)
-            if (nodeTelemetry != null) {
-                target.put("ime_editor_node_telemetry", nodeTelemetry.toJson())
-            } else if (a11yDiag is A11yNodeDiagnosticResult.Unavailable) {
-                target.put("ime_editor_node_telemetry_reason", a11yDiag.reason)
-            }
-            return target
-        }
-
-        when (val outcome = probeResult) {
+        val contractDiag = buildContractDiag(contractBefore)
+        when (val outcome = ok.probe) {
             is CursorAnchorProbeResult.Rejected -> {
-                val reason = when (outcome) {
-                    CursorAnchorProbeResult.Rejected.SENSITIVE_FIELD -> return unavailable("sensitive_field")
-                    CursorAnchorProbeResult.Rejected.INPUT_TYPE_NULL -> "input_type_null"
-                    CursorAnchorProbeResult.Rejected.NO_INPUT_TARGET -> "no_input_target"
-                    CursorAnchorProbeResult.Rejected.CONTEXT_CHANGED -> "context_changed"
-                    CursorAnchorProbeResult.Rejected.BUSY -> "busy"
-                }
-                attachNonSensitiveTelemetry(unavailable(reason))
+                if (outcome == CursorAnchorProbeResult.Rejected.SENSITIVE_FIELD) return unavailable("sensitive_field")
+                unavailable(outcome.name.lowercase()).put("ime_editor_contract_diag", contractDiag)
             }
-            is CursorAnchorProbeResult.Declined -> {
-                val diag = JSONObject()
-                    .put("filtered_accepted", outcome.filteredAccepted ?: JSONObject.NULL)
-                    .put("legacy_accepted", outcome.legacyAccepted)
-                attachNonSensitiveTelemetry(unavailable("request_declined").put("ime_cursor_anchor_diag", diag))
-            }
+            is CursorAnchorProbeResult.Declined ->
+                unavailable("request_declined").put("ime_editor_contract_diag", contractDiag)
             is CursorAnchorProbeResult.Received -> {
-                val geometry = outcome.geometry
-                if (geometry == null) {
-                    val diag = JSONObject()
-                        .put("request_mode", outcome.requestMode.wireName)
-                        .put("filtered_accepted", outcome.filteredAccepted ?: JSONObject.NULL)
-                        .put("legacy_accepted", outcome.legacyAccepted ?: JSONObject.NULL)
-                        .put("geometry_present", false)
-                    return attachNonSensitiveTelemetry(
-                        unavailable("no_verified_geometry").put("ime_cursor_anchor_diag", diag),
-                    )
-                }
-
-                val crossCheck = buildA11yCrossCheck(geometry, nodeTelemetry)
-                when (val attr = attributeCursorAnchorToDisjointWindow(geometry, pkg, windowsAfter)) {
-                    is WindowAttributionOutcome.Rejected -> {
-                        val diag = geometryToJson(geometry)
-                            .put("filtered_accepted", outcome.filteredAccepted ?: JSONObject.NULL)
-                            .put("legacy_accepted", outcome.legacyAccepted ?: JSONObject.NULL)
-                            .put("same_package_window_count", attr.samePackageWindowCount)
-                            .put("total_app_window_count", attr.totalAppWindowCount)
-                            .put("containing_window_ids", JSONArray(attr.containingWindowIds))
-                            .put("overlapping_window_ids", JSONArray(attr.overlappingWindowIds))
-                            .put("a11y_cross_check", crossCheck ?: JSONObject.NULL)
-                        attachNonSensitiveTelemetry(unavailable(attr.reason).put("ime_cursor_anchor_diag", diag))
-                    }
+                val g = outcome.geometry ?: return unavailable("no_verified_geometry").put("ime_editor_contract_diag", contractDiag)
+                when (val attr = attributeCursorAnchorToDisjointWindow(g, pkg, ok.windowsAfter)) {
+                    is WindowAttributionOutcome.Rejected ->
+                        unavailable(attr.reason).put("ime_editor_contract_diag", contractDiag)
                     is WindowAttributionOutcome.Attributed -> {
-                        val anchor = geometryToJson(geometry)
+                        val lines = JSONArray().apply { g.visibleLineBounds.forEach { put(it.toJson()) } }
+                        val anchor = JSONObject()
+                            .put("request_mode", g.requestMode.wireName)
+                            .put("matrix_origin", JSONObject().put("x", g.matrixOrigin.x.toDouble()).put("y", g.matrixOrigin.y.toDouble()))
+                            .put("matrix_is_identity", g.matrixIsIdentity)
+                            .put("editor_bounds", g.editorBounds?.toJson() ?: JSONObject.NULL)
+                            .put("insertion_marker", g.insertionMarker?.toJson() ?: JSONObject.NULL)
+                            .put("visible_line_bounds_count", g.visibleLineTotalCount)
+                            .put("visible_line_bounds", lines)
                             .put("window_id", attr.windowId)
                             .put("pane", attr.pane)
-                            .put(
-                                "window_bounds",
-                                JSONArray(
-                                    listOf(
-                                        attr.windowBounds.left,
-                                        attr.windowBounds.top,
-                                        attr.windowBounds.right,
-                                        attr.windowBounds.bottom,
-                                    ),
-                                ),
-                            )
+                            .put("window_bounds", JSONArray(listOf(attr.windowBounds.left, attr.windowBounds.top, attr.windowBounds.right, attr.windowBounds.bottom)))
                             .put("session_id", session.id)
                             .put("session_generation", session.generation)
                             .put("geometry_source", attr.geometrySource)
-                            .put("filtered_accepted", outcome.filteredAccepted ?: JSONObject.NULL)
-                            .put("legacy_accepted", outcome.legacyAccepted ?: JSONObject.NULL)
                             .put("same_package_window_count", attr.samePackageWindowCount)
                             .put("total_app_window_count", attr.totalAppWindowCount)
-                            .put("a11y_cross_check", crossCheck ?: JSONObject.NULL)
-                        attachNonSensitiveTelemetry(state.put("ime_cursor_anchor", anchor))
+                        state.put("ime_cursor_anchor", anchor).put("ime_editor_contract_diag", contractDiag)
                     }
                 }
             }
@@ -598,251 +349,81 @@ internal fun readCursorAnchor(
     }
 }
 
-private fun List<VisibleAppWindow>.toAppWindowSlices(): List<AppWindowSlice> = map {
-    AppWindowSlice(it.id, it.packageName, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom)
-}
+/** 生产侧 IME_CURSOR_ANCHOR 实时归属入口（零缓存、仅 SAME_APP_MULTI、严格互不重叠）。 */
+internal fun resolveCursorAnchorFocus(service: GatewayA11yService, timeoutMs: Long = 600L): CursorAnchorFocus? =
+    resolveCursorAnchorFocusBounds(AndroidCursorAnchorEnvironment(service), timeoutMs)?.let { r ->
+        CursorAnchorFocus(r.sessionId, r.windowId, r.pane, Rect(r.editorBounds.left, r.editorBounds.top, r.editorBounds.right, r.editorBounds.bottom))
+    }
 
-/**
- * 生产侧 `IME_CURSOR_ANCHOR` 实时归属入口：
- * - 零跨安全边界缓存：每次调用均在独立有界超时内重新请求 `CursorAnchorInfo`；
- * - 仅在 `SAME_APP_MULTI`（同应用多窗口）下启用，单窗竖屏立即返回 null 走既有 `IME_ONLY`；
- * - 强制要求 `editorBounds` 非空且取整后具正面积、严格落入唯一互不重叠同包窗（`pane != "full"`）；
- * - 任何主线程调用、受阻包、`TYPE_NULL`、密码/敏感字段、窗口重叠或前后状态变化均 fail-closed 返回 null。
- */
-internal fun resolveCursorAnchorFocus(
-    service: GatewayA11yService,
-    timeoutMs: Long = 600L,
-): CursorAnchorFocus? = resolveCursorAnchorFocusBounds(
-    env = AndroidCursorAnchorEnvironment(service),
-    timeoutMs = timeoutMs,
-)?.let { resolved ->
-    CursorAnchorFocus(
-        sessionId = resolved.sessionId,
-        windowId = resolved.windowId,
-        pane = resolved.pane,
-        editorBounds = Rect(
-            resolved.editorBounds.left,
-            resolved.editorBounds.top,
-            resolved.editorBounds.right,
-            resolved.editorBounds.bottom,
-        ),
-    )
-}
-
-internal fun resolveCursorAnchorFocusBounds(
-    env: CursorAnchorEnvironment,
-    timeoutMs: Long = 600L,
-): CursorAnchorFocusBounds? {
-    if (timeoutMs <= 0L) return null
-    if (runCatching { env.checkNotMainThread() }.isFailure) return null
-    val session = env.session() ?: return null
-    if (!FocusIdentity.isImeSessionId(session.id)) return null
+internal fun resolveCursorAnchorFocusBounds(env: CursorAnchorEnvironment, timeoutMs: Long = 600L): CursorAnchorFocusBounds? {
+    if (timeoutMs <= 0L || runCatching { env.checkNotMainThread() }.isFailure) return null
+    val session = env.session()?.takeIf { FocusIdentity.isImeSessionId(it.id) } ?: return null
     val pkg = env.foregroundPackage()
-    if (pkg.isBlank() || !session.belongsTo(pkg)) return null
-    if (runCatching { env.ensurePackageAllowed(pkg) }.isFailure) return null
-
+    if (pkg.isBlank() || !session.belongsTo(pkg) || runCatching { env.ensurePackageAllowed(pkg) }.isFailure) return null
     return try {
         if (!env.isGatewayImeSelected()) return null
         val contractBefore = env.editorContract() ?: return null
-        if (contractBefore.inputType == InputType.TYPE_NULL || isPasswordInputType(contractBefore.inputType)) {
-            return null
-        }
-        if (env.isFocusedNodeSensitive()) return null
+        if (contractBefore.inputType == InputType.TYPE_NULL || isPasswordInputType(contractBefore.inputType) || env.isFocusedNodeSensitive()) return null
+        val windowsBefore = normalizeWindows(env.visibleAppWindows())
+        if (classifyWindowTopology(windowsBefore.toAppWindowSlices()) != WindowTopology.SAME_APP_MULTI) return null
 
-        val windowsBefore = normalizeWindowsForStability(env.visibleAppWindows())
-        if (classifyWindowTopology(windowsBefore.toAppWindowSlices()) != WindowTopology.SAME_APP_MULTI) {
-            return null
-        }
+        val ok = fetchCursorAnchorWithFallback(
+            env, session, pkg, contractBefore, windowsBefore, timeoutMs,
+            shouldFallback = { it.geometry?.editorBounds == null },
+            wrapFallback = { fb -> fb.takeIf { it.geometry?.editorBounds != null } },
+        ) as? FetchOutcome.Ok ?: return null
+        if (classifyWindowTopology(ok.windowsAfter.toAppWindowSlices()) != WindowTopology.SAME_APP_MULTI) return null
 
-        fun executeRequest(preferLegacyOnly: Boolean): CursorAnchorProbeResult {
-            val request = env.requestCursorAnchor(session, preferLegacyOnly)
-            return try {
-                request.await(timeoutMs)
-            } catch (e: TimeoutException) {
-                request.cancel()
-                throw e
-            } catch (e: InterruptedException) {
-                request.cancel()
-                Thread.currentThread().interrupt()
-                throw e
-            }
-        }
-
-        var probeResult = try {
-            executeRequest(preferLegacyOnly = false)
-        } catch (_: TimeoutException) {
-            return null
-        } catch (_: InterruptedException) {
-            return null
-        }
-
-        if (probeResult is CursorAnchorProbeResult.Received &&
-            probeResult.requestMode == CursorUpdateRequestMode.FILTERED_2ARG &&
-            (probeResult.geometry == null || probeResult.geometry.editorBounds == null)
-        ) {
-            val midContract = env.editorContract() ?: return null
-            if (midContract.inputType == InputType.TYPE_NULL || isPasswordInputType(midContract.inputType)) {
-                return null
-            }
-            if (env.isFocusedNodeSensitive()) return null
-            if (env.session() == session && env.foregroundPackage() == pkg &&
-                env.isGatewayImeSelected() && midContract == contractBefore
-            ) {
-                val fallback = try {
-                    executeRequest(preferLegacyOnly = true)
-                } catch (_: TimeoutException) {
-                    null
-                } catch (_: InterruptedException) {
-                    return null
-                }
-                if (fallback is CursorAnchorProbeResult.Received && fallback.geometry?.editorBounds != null) {
-                    probeResult = fallback
-                }
-            }
-        }
-
-        val contractAfter = env.editorContract() ?: return null
-        if (contractAfter.inputType == InputType.TYPE_NULL || isPasswordInputType(contractAfter.inputType)) {
-            return null
-        }
-        if (env.isFocusedNodeSensitive()) return null
-        val windowsAfter = normalizeWindowsForStability(env.visibleAppWindows())
-        if (env.session() != session || env.foregroundPackage() != pkg ||
-            !env.isGatewayImeSelected() || contractAfter != contractBefore ||
-            windowsBefore != windowsAfter
-        ) {
-            return null
-        }
-        if (classifyWindowTopology(windowsAfter.toAppWindowSlices()) != WindowTopology.SAME_APP_MULTI) {
-            return null
-        }
-
-        val received = probeResult as? CursorAnchorProbeResult.Received ?: return null
-        val geometry = received.geometry ?: return null
-        val eb = geometry.editorBounds ?: return null
-        if (!eb.left.isFinite() || !eb.top.isFinite() || !eb.right.isFinite() || !eb.bottom.isFinite()) {
-            return null
-        }
-        val rounded = IntBounds(
-            left = Math.round(eb.left),
-            top = Math.round(eb.top),
-            right = Math.round(eb.right),
-            bottom = Math.round(eb.bottom),
-        )
+        val g = (ok.probe as? CursorAnchorProbeResult.Received)?.geometry ?: return null
+        val eb = g.editorBounds ?: return null
+        if (!eb.left.isFinite() || !eb.top.isFinite() || !eb.right.isFinite() || !eb.bottom.isFinite()) return null
+        val rounded = IntRect(Math.round(eb.left), Math.round(eb.top), Math.round(eb.right), Math.round(eb.bottom))
         if (rounded.isEmpty) return null
 
-        val attr = attributeCursorAnchorToDisjointWindow(geometry, pkg, windowsAfter)
-            as? WindowAttributionOutcome.Attributed ?: return null
-        if (attr.pane.isBlank() || attr.pane == "full") return null
-        if (rounded.left < attr.windowBounds.left || rounded.top < attr.windowBounds.top ||
-            rounded.right > attr.windowBounds.right || rounded.bottom > attr.windowBounds.bottom
-        ) {
-            return null
-        }
-        val overlapsOtherWindow = windowsAfter.any { w ->
-            w.id != attr.windowId &&
-                rounded.left < w.bounds.right && w.bounds.left < rounded.right &&
+        val attr = attributeCursorAnchorToDisjointWindow(g, pkg, ok.windowsAfter) as? WindowAttributionOutcome.Attributed ?: return null
+        if (attr.pane.isBlank() || attr.pane == "full" || !attr.windowBounds.containsRect(rounded)) return null
+        val overlapsOther = ok.windowsAfter.any { w ->
+            w.id != attr.windowId && rounded.left < w.bounds.right && w.bounds.left < rounded.right &&
                 rounded.top < w.bounds.bottom && w.bounds.top < rounded.bottom
         }
-        if (overlapsOtherWindow) return null
-
-        CursorAnchorFocusBounds(
-            sessionId = session.id,
-            windowId = attr.windowId,
-            pane = attr.pane,
-            editorBounds = rounded,
-        )
-    } catch (_: SecurityException) {
-        null
-    } catch (_: ExecutionException) {
-        null
-    } catch (_: IllegalStateException) {
-        null
-    }
+        if (overlapsOther) return null
+        CursorAnchorFocusBounds(session.id, attr.windowId, attr.pane, rounded)
+    } catch (_: SecurityException) { null } catch (_: ExecutionException) { null } catch (_: IllegalStateException) { null }
 }
 
-private class AndroidCursorAnchorEnvironment(
-    private val service: GatewayA11yService,
-) : CursorAnchorEnvironment {
+private class AndroidCursorAnchorEnvironment(private val service: GatewayA11yService) : CursorAnchorEnvironment {
     private val gatewayIme by lazy(LazyThreadSafetyMode.NONE) { ComponentName(service, GatewayIme::class.java) }
-
     override val sdkInt: Int get() = Build.VERSION.SDK_INT
     override fun session(): ImeSessionIdentity? = ImeBridge.session()
     override fun editorContract(): ImeEditorContract? = ImeBridge.editorContract
     override fun foregroundPackage(): String = service.foregroundPackage()
     override fun ensurePackageAllowed(pkg: String) = ensureTargetPackageAllowed(pkg, Gateway.skills::isBlockedApp)
     override fun checkNotMainThread() = check(Looper.myLooper() != Looper.getMainLooper())
-
     override fun isGatewayImeSelected(): Boolean =
         Settings.Secure.getString(service.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
             ?.let(ComponentName::unflattenFromString) == gatewayIme
 
     override fun visibleAppWindows(): List<VisibleAppWindow> = service.windows.mapNotNull { w ->
         if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) return@mapNotNull null
-        val rect = Rect().also(w::getBoundsInScreen)
-        val bounds = IntBounds(rect.left, rect.top, rect.right, rect.bottom)
-        if (bounds.isEmpty) return@mapNotNull null
-        val rootPkg = runCatching { w.root?.packageName?.toString() }.getOrNull()
-        VisibleAppWindow(
-            id = w.id,
-            packageName = rootPkg,
-            isActive = w.isActive,
-            isFocused = w.isFocused,
-            bounds = bounds,
-        )
+        val b = Rect().also(w::getBoundsInScreen).let { IntRect(it.left, it.top, it.right, it.bottom) }
+        if (b.isEmpty) return@mapNotNull null
+        VisibleAppWindow(w.id, runCatching { w.root?.packageName?.toString() }.getOrNull(), w.isActive, w.isFocused, b)
     }
 
-    override fun resourceName(pkg: String, resId: Int): ResourceNameResult = try {
-        ResourceNameResult.Found(service.packageManager.getResourcesForApplication(pkg).getResourceName(resId))
-    } catch (_: PackageManager.NameNotFoundException) {
-        ResourceNameResult.ResourcesUnavailable
-    } catch (_: Resources.NotFoundException) {
-        ResourceNameResult.Missing
-    }
-
-    override fun requestCursorAnchor(
-        session: ImeSessionIdentity,
-        preferLegacyOnly: Boolean,
-    ): CursorAnchorRequest {
-        val raw = ImeBridge.requestCursorAnchor(
-            expected = session,
-            executor = service.mainExecutor,
-            sdkInt = Build.VERSION.SDK_INT,
-            preferLegacyOnly = preferLegacyOnly,
-        )
+    override fun requestCursorAnchor(session: ImeSessionIdentity, preferLegacyOnly: Boolean): CursorAnchorRequest {
+        val raw = ImeBridge.requestCursorAnchor(session, service.mainExecutor, Build.VERSION.SDK_INT, preferLegacyOnly)
         return object : CursorAnchorRequest {
             override fun await(timeoutMs: Long): CursorAnchorProbeResult = raw.get(timeoutMs, TimeUnit.MILLISECONDS)
-            override fun cancel() {
-                raw.cancel(false)
-            }
+            override fun cancel() { raw.cancel(false) }
         }
     }
 
-    override fun inspectA11yNodes(pkg: String, contract: ImeEditorContract?): A11yNodeDiagnosticResult =
-        inspectA11yNodesForDiagnostic(
-            clearCache = { if (Build.VERSION.SDK_INT >= 33) service.clearCache() else true },
-            activeRoot = {
-                val root = if (Build.VERSION.SDK_INT >= 33) service.getRootInActiveWindow(0) else service.rootInActiveWindow
-                root?.let(::AndroidFocusRoot)
-            },
-            serviceFocus = { service.focusedEditable()?.let(::AndroidFocusNode) },
-            resourceName = ::resourceName,
-            pkg = pkg,
-            contract = contract,
-        )
-
     override fun isFocusedNodeSensitive(): Boolean {
-        val node = try {
-            service.focusedEditable()
-        } catch (_: SecurityException) {
-            return true
-        } ?: return false
-        val beforeSensitive = node.isPassword || (Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
-        if (beforeSensitive) return true
+        val node = try { service.focusedEditable() } catch (_: SecurityException) { return true } ?: return false
+        val sensitiveBefore = node.isPassword || (Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
+        if (sensitiveBefore) return true
         return try {
             node.refresh() && (node.isPassword || (Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive))
-        } catch (_: SecurityException) {
-            true
-        }
+        } catch (_: SecurityException) { true }
     }
 }
