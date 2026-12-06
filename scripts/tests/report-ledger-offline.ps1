@@ -145,6 +145,20 @@ try {
         Assert-True ($LASTEXITCODE -eq 0 -and $null -ne ($rs | ConvertFrom-Json -Depth 8).stage_breakdown) '真实 ledger -ByStage -RecentDays 失败'
     }
 
+    Test-Case 'preserves_array_contract_for_zero_and_single_group_under_strictmode' {
+        $onePath = New-Csv 'ledger-one.csv' @('2026-12-06T11:00:00,m3-weather,1,codex,,1,1000,50,500,0,,10,success,,,,')
+        $d1 = Get-LedgerReportData -Path $onePath -SinceDate '2026-12-06' -Period 'daily'
+        Assert-True ($d1.categories -is [object[]] -and $d1.categories.Count -eq 1 -and
+            $d1.macro_breakdown -is [object[]] -and $d1.macro_breakdown.Count -eq 1 -and
+            $d1.stage_breakdown -is [object[]] -and $d1.stage_breakdown.Count -eq 0 -and
+            $d1.period_breakdown -is [object[]] -and $d1.period_breakdown.Count -eq 1 -and
+            $d1.fail_reasons -is [object[]] -and $d1.fail_reasons.Count -eq 0) '0/1 项分组必须保持数组契约'
+        $cli1 = (& $pwshPath -NoProfile -File $scriptPath -LedgerPath $onePath -Since '2026-12-06' -ByMacro -ByStage -ByPeriod daily) -join "`n"
+        Assert-True ($LASTEXITCODE -eq 0 -and $cli1.Contains('macro:system') -and -not $cli1.Contains('阶段细分统计')) '单行无 stage CLI 渲染失败'
+        $j1 = (& $pwshPath -NoProfile -File $scriptPath -LedgerPath $onePath -Since '2026-12-06' -ByMacro -ByStage -ByPeriod daily -Json) -join "`n"
+        Assert-True ($LASTEXITCODE -eq 0 -and $j1 -match '"stage_breakdown":\s*\[\s*\]' -and $j1 -match '"macro_breakdown":\s*\[') '0/1 项 JSON 数组契约退化'
+    }
+
     Write-Host "report ledger offline: $passed passed, 0 failed"
 } finally {
     Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
