@@ -183,13 +183,15 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
         'com.google.android.youtube','com.android.vending','com.reddit.frontpage',
         'com.github.android','com.twitter.android','com.midea.ai.appliances',
         'com.google.android.googlequicksearchbox','com.google.android.apps.maps',
-        'com.ss.android.ugc.trill'
+        'com.ss.android.ugc.trill','com.quark.browser','com.dragon.read',
+        'com.vivo.translator','com.phoenix.read','com.vivo.vhome'
     )
     $unverifiedTabletPkgs = @(
-        'com.netease.cloudmusic','com.quark.browser','com.dragon.read','com.chaozh.iReader',
-        'com.phoenix.read','com.vivo.vhome','com.vivo.translator',
-        'com.autonavi.minimap'
+        'com.autonavi.minimap','com.netease.cloudmusic','com.chaozh.iReader'
     )
+    Assert-True ($verifiedTabletPkgs.Count -eq 18) "已转正平板 App 应为 18 项，实际 $($verifiedTabletPkgs.Count)"
+    Assert-True ($unverifiedTabletPkgs.Count -eq 3) "未转正平板 App 应为 3 项，实际 $($unverifiedTabletPkgs.Count)"
+    Assert-True (@($verifiedTabletPkgs + $unverifiedTabletPkgs | Sort-Object -Unique).Count -eq 21) "平板扩容 App 去重总数应为 21"
     foreach ($pkg in $verifiedTabletPkgs) {
         $guideProp = $appsJson.app_guides.PSObject.Properties[$pkg]
         Assert-True ($null -ne $guideProp -and $guideProp.Name -ceq $pkg -and $null -ne $guideProp.Value) "app_guides 缺少 $pkg"

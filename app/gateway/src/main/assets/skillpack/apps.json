@@ -320,7 +320,7 @@
     },
     "com.dragon.read": {
       "app": "番茄免费小说",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
       "pre_guards": [
@@ -346,7 +346,7 @@
     },
     "com.phoenix.read": {
       "app": "红果免费短剧",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
       "pre_guards": [
@@ -373,7 +373,7 @@
     },
     "com.quark.browser": {
       "app": "夸克",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录", "登录后查看更多"],
       "pre_guards": [
@@ -425,7 +425,7 @@
     },
     "com.vivo.translator": {
       "app": "翻译机",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "请先登录"],
       "pre_guards": [
@@ -530,7 +530,7 @@
     },
     "com.vivo.vhome": {
       "app": "智慧生活",
-      "verified": "",
+      "verified": "2026-12-06",
       "known_blockers": ["com.vivo.appfilter"],
       "login_wall_keywords": ["手机号登录", "扫码登录", "一键登录", "请先登录"],
       "pre_guards": [
@@ -538,7 +538,7 @@
         "启动后核对前台包名为 com.vivo.vhome；若出现协议、位置/蓝牙权限弹窗或登录墙立即停止"
       ],
       "readonly_rules": [
-        "默认仅只读查看已连接智能设备状态与房间列表；严禁未确认下执行设备开关、自动化场景触发、解绑或添加设备，受控变更须走 ConfirmOverlay"
+        "默认仅只读查看已连接智能设备状态与房间列表，公开摘要须对个人家庭/房间/设备名称脱敏（[REDACTED]）；严禁未确认下执行设备开关、自动化场景触发、解绑或添加设备，受控变更须走 ConfirmOverlay"
       ]
     }
   }

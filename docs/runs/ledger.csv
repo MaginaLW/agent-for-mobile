@@ -351,3 +351,11 @@ time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,d
 2026-12-06T21:42:08,wave3-ireader,1,codex,,1,48299,210,39296,0,,18,fail,01a24b96-ef29-78c3-87df-b57d6c878cd8,20261206-214146-wave3-ireader-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
 2026-12-06T21:42:37,wave3-hongguo,1,codex,,1,48249,200,39296,0,,19,paused,01a24b97-5ef5-7f33-98b6-fe9a90ef2726,20261206-214214-wave3-hongguo-gateway-codex-leg1.jsonl,executor=gateway,
 2026-12-06T21:43:07,wave3-vhome,1,codex,,1,34151,232,15488,0,,20,fail,01a24b97-cef7-77c2-8843-21e8fef0ef6d,20261206-214243-wave3-vhome-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T22:34:54,wave4-amap,1,codex,,1,82616,292,63488,0,,31,fail,01a24bc7-101f-71f0-9f65-a40920fe3114,20261206-223419-wave4-amap-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T22:35:30,wave4-netease,1,codex,,1,47555,205,31232,0,,20,paused,01a24bc7-c64e-7b60-85fc-280fb9ee440a,20261206-223506-wave4-netease-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T22:36:16,wave4-quark,1,codex,,1,50383,189,31232,0,,27,success,01a24bc8-5ecd-7a61-b1cd-62daaeddb349,20261206-223545-wave4-quark-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T22:36:51,wave4-tomato,1,codex,,1,43360,199,23552,0,,22,success,01a24bc8-fa3b-7c80-8b5b-19d44ed570f8,20261206-223625-wave4-tomato-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T22:37:24,wave4-translator,1,codex,,1,49181,194,39296,0,,19,success,01a24bc9-88d5-7980-ade6-7280c3f5dd2b,20261206-223702-wave4-translator-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T22:37:56,wave4-ireader,1,codex,,1,48872,215,15744,0,,21,fail,01a24bc9-ffed-7373-9208-c1b5fb747333,20261206-223732-wave4-ireader-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T22:38:32,wave4-hongguo,1,codex,,1,51600,200,39296,0,,23,success,01a24bca-81b5-7b63-9bc2-d171c4607336,20261206-223805-wave4-hongguo-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T22:39:13,wave4-vhome,1,codex,,1,69722,561,50560,0,,28,success,01a24bcb-0e72-7cf2-a1c2-f958bf78c63b,20261206-223841-wave4-vhome-gateway-codex-leg1.jsonl,executor=gateway,
