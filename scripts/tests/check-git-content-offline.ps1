@@ -1,273 +1,111 @@
-#Requires -Version 7.5
+﻿#Requires -Version 7.5
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
+. (Join-Path $PSScriptRoot 'test-helpers.ps1')
 
-# 只抽取 check.ps1 中实际执行的检查块，在隔离的 Git 仓库里测 index 和工作树。
 $sourceRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$checkPath = Join-Path $sourceRoot 'scripts\check.ps1'
-$tokens = $null
-$parseErrors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile($checkPath, [ref]$tokens, [ref]$parseErrors)
-if ($parseErrors.Count -ne 0) { throw 'check.ps1 语法解析失败。' }
-$functionAst = @($ast.FindAll({ param($node)
-    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -ceq 'Get-GitDiffCheckIssues'
-}, $true))
-if ($functionAst.Count -ne 1) { throw '空白检查函数缺失或重复。' }
-. ([scriptblock]::Create($functionAst[0].Extent.Text))
+$ast = Get-CheckAst (Join-Path $sourceRoot 'scripts\check.ps1')
+. (Import-AstFunction $ast 'Get-GitDiffCheckIssues')
+$wsCheck = Get-CheckBlock $ast '空白字符与冲突标记（工作树 + index）'
+$credCheck = Get-CheckBlock $ast '凭据扫描'
 
-function Get-CheckBody([string]$Name) {
-    $commands = @($ast.FindAll({ param($node)
-        $node -is [Management.Automation.Language.CommandAst] -and
-            $node.GetCommandName() -ceq 'Invoke-Check'
-    }, $true) | Where-Object {
-        $_.CommandElements.Count -eq 3 -and
-        $_.CommandElements[1] -is [Management.Automation.Language.StringConstantExpressionAst] -and
-        $_.CommandElements[1].Value -ceq $Name
-    })
-    if ($commands.Count -ne 1) { throw "检查块缺失或重复：$Name" }
-    $block = $commands[0].CommandElements[2]
-    if ($block -isnot [Management.Automation.Language.ScriptBlockExpressionAst]) {
-        throw "检查块类型不符：$Name"
-    }
-    $source = $block.Extent.Text
-    return [scriptblock]::Create($source.Substring(1, $source.Length - 2))
-}
-
-$whitespaceCheck = Get-CheckBody '空白字符与冲突标记（工作树 + index）'
-$credentialCheck = Get-CheckBody '凭据扫描'
-$scratch = Join-Path $sourceRoot ('.checks/check-git-content-offline-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $scratch -Force | Out-Null
-$fixtureCount = 0
-$passed = 0
-$token = ('a1b2c3d4' * 4)
+$scratch = New-TestScratchDir (Join-Path $sourceRoot '.checks') 'check-git-content-offline'
+$fixtureCount = 0; $token = ('a1b2c3d4' * 4)
 $gitCommand = (Get-Command git -CommandType Application | Select-Object -First 1).Source
-$reviewedPublicUrls = @(
+$reviewedUrls = @(
     'https://developers.vivo.com/doc/d/7e7e3a6fe5c24a3cb175259e03ade6c9'
     'https://developers.vivo.com/doc/d/866218ac92f9437d86a7da059e6183bd'
     'https://developers.vivo.com/doc/d/a74d0ce7896bd3a9a143691aecfe2fa9'
     'https://developers.vivo.com/doc/d/b086bd7df65f408c8708d29d9500d678'
 )
 
-function Invoke-FixtureGit([string[]]$Arguments) {
-    $null = & git -C $script:RepoRoot @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "fixture Git $($Arguments[0]) 失败。" }
+function Invoke-FGit([string[]]$A) { $null = & git -C $script:RepoRoot @A 2>&1; if ($LASTEXITCODE -ne 0) { throw "git $($A[0]) 失败。" } }
+function Set-FFile([string]$P, [string]$V) { Set-Content -LiteralPath (Join-Path $script:RepoRoot $P) -Value $V -NoNewline -Encoding utf8 }
+function Assert-Diff([bool]$Dirty, [switch]$Cached) {
+    $a = @('diff') + $(if ($Cached) { @('--cached') } else { @() }) + @('--check')
+    $null = & git -C $script:RepoRoot @a 2>&1
+    if ($Dirty -and $LASTEXITCODE -eq 0) { throw '反例前提不符：预期 git diff --check 命中。' }
+    if (-not $Dirty -and $LASTEXITCODE -ne 0) { throw '反例前提不符：预期 git diff --check 无命中。' }
 }
-function New-FixtureRepo {
-    $script:fixtureCount++
-    $script:RepoRoot = Join-Path $scratch "case-$script:fixtureCount"
+function Assert-FailsWith([scriptblock]$Body, [string]$Exp, [string]$Abs = '') {
+    $msg = $null; try { $null = & $Body } catch { $msg = $_.Exception.Message }
+    if ($null -eq $msg -or -not $msg.Contains($Exp, [StringComparison]::Ordinal)) { throw '预期的路径与规则未报告。' }
+    if ($Abs -and $msg.Contains($Abs, [StringComparison]::Ordinal)) { throw '检查混淆了工作树与 index。' }
+    if ($msg.Contains($token, [StringComparison]::Ordinal) -or $msg -match '[0-9a-f]{32}') { throw '检查结果回显了疑似凭据。' }
+}
+function Run-RepoCase([string]$Name, [scriptblock]$Body) {
+    $script:fixtureCount++; $script:RepoRoot = Join-Path $scratch "case-$script:fixtureCount"
     New-Item -ItemType Directory -Path $script:RepoRoot | Out-Null
-    Invoke-FixtureGit @('init', '--quiet')
-    Invoke-FixtureGit @('config', 'user.email', 'fixture@example.invalid')
-    Invoke-FixtureGit @('config', 'user.name', 'Offline Fixture')
-    Invoke-FixtureGit @('config', 'core.autocrlf', 'false')
-    Set-Content -LiteralPath (Join-Path $script:RepoRoot '.gitignore') -Value "configs/gateway-mcp.json`n" -NoNewline -Encoding utf8
-    Set-Content -LiteralPath (Join-Path $script:RepoRoot 'tracked.txt') -Value "clean`n" -NoNewline -Encoding utf8
-    Invoke-FixtureGit @('add', '--', '.gitignore', 'tracked.txt')
-    Invoke-FixtureGit @('commit', '--quiet', '-m', 'fixture baseline')
-}
-function Set-FixtureFile([string]$Path, [string]$Value) {
-    Set-Content -LiteralPath (Join-Path $script:RepoRoot $Path) -Value $Value -NoNewline -Encoding utf8
-}
-function Assert-GitDiffClean([switch]$Cached) {
-    $arguments = @('diff')
-    if ($Cached) { $arguments += '--cached' }
-    $arguments += '--check'
-    $null = & git -C $script:RepoRoot @arguments 2>&1
-    if ($LASTEXITCODE -ne 0) { throw '反例前提不符：预期 git diff --check 无命中。' }
-}
-function Assert-GitDiffDirty([switch]$Cached) {
-    $arguments = @('diff')
-    if ($Cached) { $arguments += '--cached' }
-    $arguments += '--check'
-    $null = & git -C $script:RepoRoot @arguments 2>&1
-    if ($LASTEXITCODE -eq 0) { throw '反例前提不符：预期 git diff --check 命中。' }
-}
-function Assert-Passes([scriptblock]$Body) {
-    $null = & $Body
-}
-function Assert-FailsWith([scriptblock]$Body, [string]$Expected, [string]$Absent = '') {
-    $message = $null
-    try { $null = & $Body } catch { $message = $_.Exception.Message }
-    if ($null -eq $message -or -not $message.Contains($Expected, [StringComparison]::Ordinal)) {
-        throw '预期的路径与规则未报告。'
-    }
-    if ($Absent.Length -gt 0 -and $message.Contains($Absent, [StringComparison]::Ordinal)) {
-        throw '检查混淆了工作树与 index。'
-    }
-    if ($message.Contains($token, [StringComparison]::Ordinal) -or $message -match '[0-9a-f]{32}') {
-        throw '检查结果回显了疑似凭据。'
-    }
-}
-function Test-Case([string]$Name, [scriptblock]$Body) {
-    New-FixtureRepo
-    try { & $Body; $script:passed++ }
-    catch {
-        $reason = $_.Exception.Message
-        if ($reason -notin @(
-            '预期的路径与规则未报告。', '检查混淆了工作树与 index。', '检查结果回显了疑似凭据。',
-            '反例前提不符：预期 git diff --check 无命中。', '反例前提不符：预期 git diff --check 命中。'
-        )) { $reason = '未分类异常，详情已隐藏。' }
-        throw "用例 $Name 失败：$reason"
+    Invoke-FGit @('init','--quiet'); Invoke-FGit @('config','user.email','fixture@example.invalid')
+    Invoke-FGit @('config','user.name','Offline Fixture'); Invoke-FGit @('config','core.autocrlf','false')
+    Set-FFile '.gitignore' "configs/gateway-mcp.json`n"; Set-FFile 'tracked.txt' "clean`n"
+    Invoke-FGit @('add','--','.gitignore','tracked.txt'); Invoke-FGit @('commit','--quiet','-m','fixture baseline')
+    try { & $Body; $script:passed++ } catch {
+        $r = $_.Exception.Message
+        if ($r -notin @('预期的路径与规则未报告。','检查混淆了工作树与 index。','检查结果回显了疑似凭据。','反例前提不符：预期 git diff --check 无命中。','反例前提不符：预期 git diff --check 命中。')) { $r = '未分类异常，详情已隐藏。' }
+        throw "用例 $Name 失败：$r"
     }
 }
 
 try {
-    Test-Case 'clean baseline' {
-        Assert-Passes $whitespaceCheck
-        Assert-Passes $credentialCheck
+    Run-RepoCase 'clean baseline' { $null = & $wsCheck; $null = & $credCheck }
+    Run-RepoCase 'worktree whitespace' {
+        Set-FFile 'tracked.txt' "${token}:1: trailing whitespace.  `n"
+        Assert-Diff $true; Assert-Diff $false -Cached
+        Assert-FailsWith $wsCheck '工作树：tracked.txt：trailing whitespace' 'index：'
     }
-    Test-Case 'worktree whitespace' {
-        # 原文既含疑似凭据又伪装为 Git 诊断；检查摘要不能把它当路径回显。
-        Set-FixtureFile 'tracked.txt' "${token}:1: trailing whitespace.  `n"
-        Assert-GitDiffDirty
-        Assert-GitDiffClean -Cached
-        Assert-FailsWith $whitespaceCheck '工作树：tracked.txt：trailing whitespace' 'index：'
+    Run-RepoCase 'conflict marker' { Set-FFile 'tracked.txt' "<<<<<<< HEAD`none`n=======`ntwo`n>>>>>>> branch`n"; Assert-Diff $true; Assert-FailsWith $wsCheck '工作树：tracked.txt：leftover conflict marker' }
+    Run-RepoCase 'staged-only whitespace' {
+        Set-FFile 'new.txt' "bad  `n"; Invoke-FGit @('add','--','new.txt'); Remove-Item -LiteralPath (Join-Path $script:RepoRoot 'new.txt')
+        Assert-Diff $false; Assert-Diff $true -Cached; Assert-FailsWith $wsCheck 'index：new.txt：trailing whitespace' '工作树：'
     }
-    Test-Case 'conflict marker remains blocked' {
-        Set-FixtureFile 'tracked.txt' "<<<<<<< HEAD`none`n=======`ntwo`n>>>>>>> branch`n"
-        Assert-GitDiffDirty
-        Assert-FailsWith $whitespaceCheck '工作树：tracked.txt：leftover conflict marker'
+    Run-RepoCase 'partially staged whitespace' {
+        Set-FFile 'tracked.txt' "bad  `n"; Invoke-FGit @('add','--','tracked.txt'); Set-FFile 'tracked.txt' "clean`n"
+        Assert-Diff $false; Assert-Diff $true -Cached; Assert-FailsWith $wsCheck 'index：tracked.txt：trailing whitespace' '工作树：'
     }
-    Test-Case 'staged-only whitespace' {
-        Set-FixtureFile 'new.txt' "bad  `n"
-        Invoke-FixtureGit @('add', '--', 'new.txt')
-        Remove-Item -LiteralPath (Join-Path $script:RepoRoot 'new.txt')
-        Assert-GitDiffClean
-        Assert-GitDiffDirty -Cached
-        Assert-FailsWith $whitespaceCheck 'index：new.txt：trailing whitespace' '工作树：'
-    }
-    Test-Case 'partially staged whitespace' {
-        Set-FixtureFile 'tracked.txt' "bad  `n"
-        Invoke-FixtureGit @('add', '--', 'tracked.txt')
-        Set-FixtureFile 'tracked.txt' "clean`n"
-        Assert-GitDiffClean
-        Assert-GitDiffDirty -Cached
-        Assert-FailsWith $whitespaceCheck 'index：tracked.txt：trailing whitespace' '工作树：'
-    }
-    Test-Case 'worktree credential shape' {
-        Set-FixtureFile 'tracked.txt' "$token`n"
-        Assert-FailsWith $credentialCheck '工作树：tracked.txt：32 位裸 hex' 'index：'
-    }
-    Test-Case 'untracked credential shape' {
-        Set-FixtureFile 'new.txt' "$token`n"
-        Assert-FailsWith $credentialCheck '工作树：new.txt：32 位裸 hex' 'index：'
-    }
-    Test-Case 'staged-only credential shape' {
-        Set-FixtureFile 'new.txt' "$token`n"
-        Invoke-FixtureGit @('add', '--', 'new.txt')
-        Remove-Item -LiteralPath (Join-Path $script:RepoRoot 'new.txt')
-        Assert-FailsWith $credentialCheck 'index：new.txt：32 位裸 hex' '工作树：'
-    }
-    Test-Case 'partially staged credential shape' {
-        Set-FixtureFile 'tracked.txt' "$token`n"
-        Invoke-FixtureGit @('add', '--', 'tracked.txt')
-        Set-FixtureFile 'tracked.txt' "clean`n"
-        Assert-FailsWith $credentialCheck 'index：tracked.txt：32 位裸 hex' '工作树：'
-    }
-    Test-Case 'gateway config remains blocked' {
-        New-Item -ItemType Directory -Path (Join-Path $script:RepoRoot 'configs') | Out-Null
-        Set-FixtureFile 'configs/gateway-mcp.json' "{}`n"
-        Invoke-FixtureGit @('add', '-f', '--', 'configs/gateway-mcp.json')
-        Assert-FailsWith $credentialCheck 'configs/gateway-mcp.json 被 git 跟踪。'
-    }
-    foreach ($publicUrl in $reviewedPublicUrls) {
-        Test-Case 'reviewed public URL in worktree and index' {
-            Set-FixtureFile 'tracked.txt' "[公开文档]($publicUrl)`n"
-            Invoke-FixtureGit @('add', '--', 'tracked.txt')
-            Assert-Passes $credentialCheck
-        }
-    }
-    $publicUrl = $reviewedPublicUrls[0]
-    $publicId = $publicUrl.Substring($publicUrl.LastIndexOf('/') + 1)
-    Test-Case 'untracked reviewed public URL' {
-        Set-FixtureFile 'new.txt' "<$publicUrl>`n"
-        Assert-Passes $credentialCheck
-    }
-    Test-Case 'reviewed URL with ordinary full SHA' {
-        Set-FixtureFile 'tracked.txt' "$publicUrl`n$('b' * 40)`n"
-        Assert-Passes $credentialCheck
-    }
-    foreach ($scenario in @(
-        @{ Name='token before URL'; Content="$token $publicUrl`n" },
-        @{ Name='token after URL'; Content="$publicUrl $token`n" },
-        @{ Name='token in Markdown label'; Content="[$token]($publicUrl)`n" },
-        @{ Name='token in Markdown title'; Content="[文档]($publicUrl `"$token`")`n" },
-        @{ Name='token on another line'; Content="$publicUrl`n$token`n" },
-        @{ Name='same public ID outside URL'; Content="$publicUrl $publicId`n" },
-        @{ Name='bare public ID'; Content="$publicId`n" },
-        @{ Name='another document ID'; Content="https://developers.vivo.com/doc/d/$token`n" },
-        @{ Name='lookalike host'; Content="$($publicUrl.Replace('developers.vivo.com', 'developers.vivo.com.evil.invalid'))`n" },
-        @{ Name='HTTP URL'; Content="$($publicUrl.Replace('https:', 'http:'))`n" },
-        @{ Name='different path'; Content="$($publicUrl.Replace('/doc/d/', '/doc/x/'))`n" },
-        @{ Name='extra path'; Content="$publicUrl/other`n" },
-        @{ Name='query'; Content="${publicUrl}?x=1`n" },
-        @{ Name='fragment'; Content="$publicUrl#other`n" },
-        @{ Name='token in query'; Content="${publicUrl}?token=$token`n" },
-        @{ Name='embedded URL'; Content="https://example.invalid/?next=$publicUrl`n" },
-        @{ Name='Chinese token adjacency'; Content="中${token}文`n" },
-        @{ Name='accented token adjacency'; Content="é${token}é`n" }
+    foreach ($c in @(
+        @('worktree cred','tracked.txt',$false,$false,'工作树：tracked.txt：32 位裸 hex','index：'),
+        @('untracked cred','new.txt',$false,$false,'工作树：new.txt：32 位裸 hex','index：'),
+        @('staged-only cred','new.txt',$true,$true,'index：new.txt：32 位裸 hex','工作树：'),
+        @('partially staged cred','tracked.txt',$true,$false,'index：tracked.txt：32 位裸 hex','工作树：')
     )) {
-        Test-Case $scenario.Name {
-            Set-FixtureFile 'tracked.txt' $scenario.Content
-            Assert-FailsWith $credentialCheck '工作树：tracked.txt：32 位裸 hex' 'index：'
+        Run-RepoCase $c[0] {
+            Set-FFile $c[1] "$token`n"
+            if ($c[2]) { Invoke-FGit @('add','--',$c[1]); if ($c[3]) { Remove-Item -LiteralPath (Join-Path $script:RepoRoot $c[1]) } else { Set-FFile $c[1] "clean`n" } }
+            Assert-FailsWith $credCheck $c[4] $c[5]
         }
     }
-    Test-Case 'underscore remains part of a word' {
-        Set-FixtureFile 'tracked.txt' "$publicUrl`n_${token}_`n"
-        Assert-Passes $credentialCheck
+    Run-RepoCase 'gateway config tracked blocked' {
+        New-Item -ItemType Directory -Path (Join-Path $script:RepoRoot 'configs') | Out-Null
+        Set-FFile 'configs/gateway-mcp.json' "{}`n"; Invoke-FGit @('add','-f','--','configs/gateway-mcp.json')
+        Assert-FailsWith $credCheck 'configs/gateway-mcp.json 被 git 跟踪。'
     }
-    Test-Case 'reviewed URL in worktree cannot hide staged token' {
-        Set-FixtureFile 'tracked.txt' "$publicUrl $token`n"
-        Invoke-FixtureGit @('add', '--', 'tracked.txt')
-        Set-FixtureFile 'tracked.txt' "$publicUrl`n"
-        Assert-FailsWith $credentialCheck 'index：tracked.txt：32 位裸 hex' '工作树：'
+    foreach ($u in $reviewedUrls) {
+        Run-RepoCase 'reviewed public URL' { Set-FFile 'tracked.txt' "[公开文档]($u)`n"; Invoke-FGit @('add','--','tracked.txt'); $null = & $credCheck }
     }
-    Test-Case 'reviewed URL in index cannot hide worktree token' {
-        Set-FixtureFile 'tracked.txt' "$publicUrl`n"
-        Invoke-FixtureGit @('add', '--', 'tracked.txt')
-        Set-FixtureFile 'tracked.txt' "$publicUrl $token`n"
-        Assert-FailsWith $credentialCheck '工作树：tracked.txt：32 位裸 hex' 'index：'
+    $pu = $reviewedUrls[0]; $pid32 = $pu.Substring($pu.LastIndexOf('/') + 1)
+    Run-RepoCase 'untracked reviewed URL' { Set-FFile 'new.txt' "<$pu>`n"; $null = & $credCheck }
+    Run-RepoCase 'reviewed URL + 40-hex SHA + underscore' { Set-FFile 'tracked.txt' "$pu`n$('b'*40)`n_${token}_`n"; $null = & $credCheck }
+    foreach ($sc in @(
+        @('before URL',"$token $pu`n"), @('after URL',"$pu $token`n"), @('md label',"[$token]($pu)`n"),
+        @('md title',"[文档]($pu `"$token`")`n"), @('other line',"$pu`n$token`n"), @('id outside',"$pu $pid32`n"),
+        @('bare id',"$pid32`n"), @('other doc',"https://developers.vivo.com/doc/d/$token`n"),
+        @('lookalike host',"$($pu.Replace('developers.vivo.com','developers.vivo.com.evil.invalid'))`n"),
+        @('http',"$($pu.Replace('https:','http:'))`n"), @('diff path',"$($pu.Replace('/doc/d/','/doc/x/'))`n"),
+        @('extra path',"$pu/other`n"), @('query',"${pu}?x=1`n"), @('fragment',"$pu#other`n"),
+        @('token query',"${pu}?token=$token`n"), @('embedded',"https://example.invalid/?next=$pu`n"),
+        @('CN adjacent',"中${token}文`n"), @('accent adjacent',"é${token}é`n")
+    )) {
+        Run-RepoCase $sc[0] { Set-FFile 'tracked.txt' $sc[1]; Assert-FailsWith $credCheck '工作树：tracked.txt：32 位裸 hex' 'index：' }
     }
-    Test-Case 'candidate read failure stays closed' {
-        [byte[]]$invalidUtf8 = [Text.Encoding]::ASCII.GetBytes("$publicUrl`n") + [byte[]]@(255)
-        [IO.File]::WriteAllBytes((Join-Path $script:RepoRoot 'tracked.txt'), $invalidUtf8)
-        Assert-FailsWith $credentialCheck '工作树：tracked.txt：凭据候选读取失败。'
-    }
-    Test-Case 'index blob read failure stays closed' {
-        Set-FixtureFile 'tracked.txt' "$publicUrl`n"
-        Invoke-FixtureGit @('add', '--', 'tracked.txt')
-        function git {
-            if ($args -contains 'show') { $global:LASTEXITCODE = 1; return }
-            & $gitCommand @args
-        }
-        Assert-FailsWith $credentialCheck 'index：tracked.txt：凭据候选读取失败。'
-    }
-    Test-Case 'Git candidate enumeration failure stays closed' {
-        function git {
-            if ($args -contains 'grep') { $global:LASTEXITCODE = 2; return }
-            & $gitCommand @args
-        }
-        Assert-FailsWith $credentialCheck '工作树：git grep 执行失败。'
-    }
-    Test-Case 'candidate parse mismatch stays closed' {
-        function git {
-            if ($args -contains 'grep') {
-                $global:LASTEXITCODE = 0
-                return ('tracked.txt' + [char]0)
-            }
-            & $gitCommand @args
-        }
-        Assert-FailsWith $credentialCheck '工作树：tracked.txt：凭据候选读取失败。'
-    }
+    Run-RepoCase 'worktree URL cannot hide staged token' { Set-FFile 'tracked.txt' "$pu $token`n"; Invoke-FGit @('add','--','tracked.txt'); Set-FFile 'tracked.txt' "$pu`n"; Assert-FailsWith $credCheck 'index：tracked.txt：32 位裸 hex' '工作树：' }
+    Run-RepoCase 'index URL cannot hide worktree token' { Set-FFile 'tracked.txt' "$pu`n"; Invoke-FGit @('add','--','tracked.txt'); Set-FFile 'tracked.txt' "$pu $token`n"; Assert-FailsWith $credCheck '工作树：tracked.txt：32 位裸 hex' 'index：' }
+    Run-RepoCase 'invalid utf8 stays closed' { [IO.File]::WriteAllBytes((Join-Path $script:RepoRoot 'tracked.txt'), ([Text.Encoding]::ASCII.GetBytes("$pu`n") + [byte[]]@(255))); Assert-FailsWith $credCheck '工作树：tracked.txt：凭据候选读取失败。' }
+    Run-RepoCase 'index blob read failure' { Set-FFile 'tracked.txt' "$pu`n"; Invoke-FGit @('add','--','tracked.txt'); function git { if ($args -contains 'show') { $global:LASTEXITCODE = 1; return }; & $gitCommand @args }; Assert-FailsWith $credCheck 'index：tracked.txt：凭据候选读取失败。' }
+    Run-RepoCase 'git grep failure' { function git { if ($args -contains 'grep') { $global:LASTEXITCODE = 2; return }; & $gitCommand @args }; Assert-FailsWith $credCheck '工作树：git grep 执行失败。' }
+    Run-RepoCase 'candidate parse mismatch' { function git { if ($args -contains 'grep') { $global:LASTEXITCODE = 0; return ('tracked.txt' + [char]0) }; & $gitCommand @args }; Assert-FailsWith $credCheck '工作树：tracked.txt：凭据候选读取失败。' }
     Write-Host "check git content offline: $passed passed, 0 failed"
-}
-finally {
-    $resolved = [IO.Path]::GetFullPath($scratch)
-    $allowed = [IO.Path]::GetFullPath((Join-Path $sourceRoot '.checks')) + [IO.Path]::DirectorySeparatorChar
-    if (-not $resolved.StartsWith($allowed, [StringComparison]::OrdinalIgnoreCase) -or
-        (Split-Path $resolved -Leaf) -notlike 'check-git-content-offline-*') {
-        throw '临时目录清理边界不符。'
-    }
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+} finally {
+    $res = [IO.Path]::GetFullPath($scratch); $allow = [IO.Path]::GetFullPath((Join-Path $sourceRoot '.checks')) + [IO.Path]::DirectorySeparatorChar
+    if ($res.StartsWith($allow, [StringComparison]::OrdinalIgnoreCase) -and (Split-Path $res -Leaf) -like 'check-git-content-offline-*') { Remove-Item -LiteralPath $res -Recurse -Force }
 }
