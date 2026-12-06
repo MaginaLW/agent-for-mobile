@@ -340,3 +340,14 @@ time,slug,leg,brain,model,turns,in_tok,out_tok,cache_read,cache_write,cost_usd,d
 2026-12-06T13:40:03,iter2-wave2f-playstore,1,codex,,1,46558,430,39040,0,,23,success,01a249dd-8224-7710-af97-dfe520bf2e03,20261206-133936-iter2-wave2f-playstore-gateway-codex-leg1.jsonl,executor=gateway,
 2026-12-06T13:40:40,iter2-wave2g-midea,1,codex,,1,46598,331,33408,0,,24,success,01a249de-0e0e-7742-a711-ccd232a9aa76,20261206-134012-iter2-wave2g-midea-gateway-codex-leg1.jsonl,executor=gateway,
 2026-12-06T13:41:11,iter2-wave2h-smarthome,1,codex,,1,48182,164,33408,0,,18,success,01a249de-9e72-7e92-947a-da845ca6e4fb,20261206-134049-iter2-wave2h-smarthome-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T21:37:48,wave3-translator,1,codex,,1,49400,219,26496,0,,21,fail,01a24b92-eda4-7e70-90b0-39b6fd00c852,20261206-213723-wave3-translator-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T21:38:19,wave3-google,1,codex,,1,51636,169,18432,0,,19,success,01a24b93-70d1-7283-8b7a-8598ae575467,20261206-213757-wave3-google-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T21:38:51,wave3-gmaps,1,codex,,1,50714,189,33920,0,,20,success,01a24b93-eacc-7a10-aeb1-0ee75edfb14f,20261206-213828-wave3-gmaps-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T21:39:25,wave3-amap,1,codex,,1,47604,205,33920,0,,21,paused,01a24b94-6c51-79a2-9e6d-17d5170e20be,20261206-213901-wave3-amap-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T21:40:01,wave3-tiktok,1,codex,,1,52556,177,33920,0,,24,success,01a24b94-ec2c-7ab0-a53c-da6f8f29b2c2,20261206-213933-wave3-tiktok-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T21:40:36,wave3-netease,1,codex,,1,31527,171,15488,0,,18,fail,01a24b95-8b38-7471-807f-b3a4f26f72ba,20261206-214013-wave3-netease-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T21:41:08,wave3-quark,1,codex,,1,47523,219,31232,0,,21,fail,01a24b95-fc99-7cf2-bbdf-0c7841696db3,20261206-214043-wave3-quark-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T21:41:39,wave3-tomato,1,codex,,1,47573,208,39296,0,,20,fail,01a24b96-7778-7f50-b841-7b9baf2af950,20261206-214115-wave3-tomato-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T21:42:08,wave3-ireader,1,codex,,1,48299,210,39296,0,,18,fail,01a24b96-ef29-78c3-87df-b57d6c878cd8,20261206-214146-wave3-ireader-gateway-codex-leg1.jsonl,executor=gateway,reported-fail
+2026-12-06T21:42:37,wave3-hongguo,1,codex,,1,48249,200,39296,0,,19,paused,01a24b97-5ef5-7f33-98b6-fe9a90ef2726,20261206-214214-wave3-hongguo-gateway-codex-leg1.jsonl,executor=gateway,
+2026-12-06T21:43:07,wave3-vhome,1,codex,,1,34151,232,15488,0,,20,fail,01a24b97-cef7-77c2-8843-21e8fef0ef6d,20261206-214243-wave3-vhome-gateway-codex-leg1.jsonl,executor=gateway,reported-fail

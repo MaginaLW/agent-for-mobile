@@ -181,21 +181,28 @@ Test-Case 'deeplinks_md_and_skillpack_assets_and_manifest_sync' {
     $verifiedTabletPkgs = @(
         'com.youku.phone','air.tv.douyu.android','com.android.chrome','com.bbk.appstore',
         'com.google.android.youtube','com.android.vending','com.reddit.frontpage',
-        'com.github.android','com.twitter.android','com.midea.ai.appliances'
+        'com.github.android','com.twitter.android','com.midea.ai.appliances',
+        'com.google.android.googlequicksearchbox','com.google.android.apps.maps',
+        'com.ss.android.ugc.trill'
     )
     $unverifiedTabletPkgs = @(
         'com.netease.cloudmusic','com.quark.browser','com.dragon.read','com.chaozh.iReader',
         'com.phoenix.read','com.vivo.vhome','com.vivo.translator',
-        'com.google.android.googlequicksearchbox','com.google.android.apps.maps',
-        'com.autonavi.minimap','com.ss.android.ugc.trill'
+        'com.autonavi.minimap'
     )
     foreach ($pkg in $verifiedTabletPkgs) {
-        $ver = [string]$appsJson.app_guides.PSObject.Properties[$pkg].Value.verified
-        Assert-True ($ver -ceq '2026-12-06') "app_guides[$pkg] verified 应为 2026-12-06，实际 '$ver'"
+        $guideProp = $appsJson.app_guides.PSObject.Properties[$pkg]
+        Assert-True ($null -ne $guideProp -and $guideProp.Name -ceq $pkg -and $null -ne $guideProp.Value) "app_guides 缺少 $pkg"
+        $verProp = $guideProp.Value.PSObject.Properties['verified']
+        Assert-True ($null -ne $verProp -and $verProp.Name -ceq 'verified' -and $verProp.Value -is [string]) "app_guides[$pkg].verified 缺失或非字符串"
+        Assert-True ($verProp.Value -ceq '2026-12-06') "app_guides[$pkg] verified 应为 2026-12-06，实际 '$($verProp.Value)'"
     }
     foreach ($pkg in $unverifiedTabletPkgs) {
-        $ver = [string]$appsJson.app_guides.PSObject.Properties[$pkg].Value.verified
-        Assert-True ($ver -ceq '') "app_guides[$pkg] verified 应为空，实际 '$ver'"
+        $guideProp = $appsJson.app_guides.PSObject.Properties[$pkg]
+        Assert-True ($null -ne $guideProp -and $guideProp.Name -ceq $pkg -and $null -ne $guideProp.Value) "app_guides 缺少 $pkg"
+        $verProp = $guideProp.Value.PSObject.Properties['verified']
+        Assert-True ($null -ne $verProp -and $verProp.Name -ceq 'verified' -and $verProp.Value -is [string]) "app_guides[$pkg].verified 缺失或非字符串"
+        Assert-True ($verProp.Value -ceq '') "app_guides[$pkg] verified 应为空，实际 '$($verProp.Value)'"
     }
 }
 
